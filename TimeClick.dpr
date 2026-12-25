@@ -15,7 +15,7 @@ begin
   MutexHandle := CreateMutex(nil, False, 'Local\TimeClick_SingleInstance');
   if (MutexHandle <> 0) and (GetLastError = ERROR_ALREADY_EXISTS) then
   begin
-    // å·²æœ‰å®ä¾‹åœ¨è¿è¡Œï¼šå”¤é†’å®ƒçš„çª—å£ï¼ˆå³ä½¿åœ¨æ‰˜ç›˜é‡Œï¼‰åé€€å‡º
+    // ÒÑÓĞÊµÀıÔÚÔËĞĞ£º»½ĞÑËüµÄ´°¿Ú£¨¼´Ê¹ÔÚÍĞÅÌÀï£©ºóÍË³ö
     ExistingWnd := 0;
     for I := 1 to 20 do
     begin

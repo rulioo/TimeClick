@@ -1,10 +1,10 @@
-ï»¿unit uMain;
+unit uMain;
 
 interface
 
 uses
   Winapi.Windows, Winapi.Messages, Winapi.ShellAPI, System.SysUtils, System.Classes,
-  System.IniFiles, System.DateUtils, System.UITypes,
+  System.Types, System.IniFiles, System.DateUtils, System.UITypes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
   Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Menus, Vcl.ImgList;
 
@@ -14,14 +14,52 @@ const
   WM_SHOW_REQUEST = WM_APP + 2;
   HOTKEY_PICK = 1;
   HOTKEY_TOGGLE = 2;
-  FIRE_TOLERANCE_MS = 60000; // å…è®¸å®šæ—¶å™¨/ç³»ç»Ÿè¿Ÿåˆ°çš„æœ€å¤§æ¯«ç§’æ•°
+  HOTKEY_ADD = 3;
+  HOTKEY_APPEND = 4;
+  LLMHF_INJECTED = $00000001;
+  LLKHF_INJECTED = $00000010;
+  MOD_SHIFT = 1;
+  MOD_CTRL = 2;
+  MOD_ALT = 4;
+  MOD_WIN = 8;
+  MOUSEEVENTF_VIRTUALDESK = $4000;
+  FIRE_TOLERANCE_MS = 60000; // ÔÊĞí¶¨Ê±Æ÷/ÏµÍ³³Ùµ½µÄ×î´óºÁÃëÊı
 
 type
-  TTaskItem = record
-    Time: TDateTime;    // ä¸€å¤©å†…çš„æ—¶é—´
-    X, Y: Integer;
+  TPointArray = array of TPoint;
+
+  TOpKind = (opLeft, opDouble, opRight, opDrag, opKey); // µ¥»÷/Ë«»÷/ÓÒ¼ü/ÍÏ×§/¼üÅÌ°´¼ü
+  TMouseOp = record
+    Kind: TOpKind;
+    X, Y: Integer;        // µã»÷/ÍÏ×§Æğµã×ø±ê£»¼üÅÌ²Ù×÷Ê± X=ĞéÄâ¼üÂë, Y=ĞŞÊÎ¼üÑÚÂë
+    EndX, EndY: Integer;  // ÍÏ×§ÖÕµã
+    DurationMs: Integer;  // ÍÏ×§³ÖĞøÊ±¼ä
+    DelayMs: Integer;     // ¾àÉÏÒ»¸ö²Ù×÷µÄÊ±¼ä²î£¨ºÁÃë£©
+  end;
+  TMouseOpArray = array of TMouseOp;
+
+  TSeqTemplate = record
+    Name: string;
     Note: string;
-    LastFired: TDate;   // ä¸Šæ¬¡æ‰§è¡Œæ—¥æœŸï¼Œ0 è¡¨ç¤ºä»æœªæ‰§è¡Œ
+    IntervalMs: Integer;
+    Points: TPointArray;
+  end;
+
+  TOpsTemplate = record
+    Name: string;
+    Ops: TMouseOpArray;
+  end;
+
+  TTaskItem = record
+    Time: TDateTime;    // Ò»ÌìÄÚµÄÊ±¼ä
+    X, Y: Integer;      // µ¥µãÈÎÎñ×ø±ê£»ĞòÁĞÈÎÎñÎªÊ×¸öµã
+    Note: string;
+    LastFired: TDate;   // ÉÏ´ÎÖ´ĞĞÈÕÆÚ£¬0 ±íÊ¾´ÓÎ´Ö´ĞĞ
+    IsSeq: Boolean;     // True = Á¬Ğøµã»÷ĞòÁĞÈÎÎñ
+    IntervalMs: Integer;// ĞòÁĞÈÎÎñÏàÁÚÁ½´Îµã»÷µÄ¼ä¸ô£¨ºÁÃë£©
+    Points: TPointArray;// ĞòÁĞÈÎÎñµÄµã»÷µãÁĞ±í
+    IsOps: Boolean;     // True = ÆÁÄ»²Ù×÷ĞòÁĞÈÎÎñ£¨µ¥»÷/Ë«»÷/ÓÒ¼ü+Ê±¼ä²î£©
+    Ops: TMouseOpArray; // ÆÁÄ»²Ù×÷ĞòÁĞ
   end;
 
   TMainForm = class(TForm)
@@ -33,8 +71,9 @@ type
     FTimeLabel: TLabel;
     FBtnToggle: TButton;
     FEdTime, FEdX, FEdY, FEdNote: TEdit;
-    FBtnAdd, FBtnDel, FBtnTest, FBtnPick: TButton;
+    FBtnAdd, FBtnDel, FBtnTest, FBtnPick, FBtnAdv: TButton;
     FChkRestore: TCheckBox;
+    FAdvVisible: Boolean;
     FStatusBar: TStatusBar;
     FTimer: TTimer;
     FTasks: array of TTaskItem;
@@ -46,13 +85,107 @@ type
     FNID: TNotifyIconData;
     FPopupMenu: TPopupMenu;
     FMiShow, FMiExit: TMenuItem;
+    // Á¬Ğøµã»÷£¨ĞòÁĞ£©Â¼ÖÆÏà¹Ø
+    FPageControl: TPageControl;
+    FTabSeq, FTabOps: TTabSheet;
+    FListPoints: TListBox;
+    FComboSeq: TComboBox;
+    FBtnRecord, FBtnAppend, FBtnUndo, FBtnClear, FBtnSaveSeq: TButton;
+    FBtnSaveLib, FBtnUpdateLib, FBtnDelLib, FBtnRunNow, FBtnGenTime: TButton;
+    FEdInterval: TEdit;
+    FSeqPoints: TPointArray;      // Â¼ÖÆÖĞµÄµãÎ»
+    FSeqLib: array of TSeqTemplate; // ÒÑ±£´æµÄĞòÁĞ¿â£¨¶ÀÁ¢¹ÜÀí£©
+    FRecording: Boolean;
+    FAppendDue: TDateTime;
+    FAppendWaiting: Boolean;
+    FActiveSeq: TPointArray;      // ÕıÔÚÖ´ĞĞµÄĞòÁĞ£¨¸±±¾£¬±ÜÃâÁĞ±í±ä»¯Ó°Ïì£©
+    FActiveSeqIdx: Integer;
+    FActiveSeqInterval: Integer;
+    FActiveSeqTaskIdx: Integer;   // ¹ØÁªµÄÁĞ±íÈÎÎñË÷Òı£¬-1 ±íÊ¾ÊÖ¶¯¡°Á¢¼´Ö´ĞĞ¡±
+    FActiveSeqRunning: Boolean;
+    FActiveSeqDue: TDateTime;
+    FSuppressCombo: Boolean;
+    // ÆÁÄ»²Ù×÷Â¼ÖÆ£¨µ¥»÷/Ë«»÷/ÓÒ¼ü + Ê±¼ä²î£©Ïà¹Ø
+    FListOps: TListBox;
+    FComboOps: TComboBox;
+    FBtnOpsRec, FBtnOpsRunNow, FBtnOpsUndo, FBtnOpsClear, FBtnOpsSaveTask, FBtnOpsGenTime: TButton;
+    FBtnOpsSaveLib, FBtnOpsUpdateLib, FBtnOpsDelLib: TButton;
+    FChkOpsAppend: TCheckBox;
+    FOpsLib: array of TOpsTemplate; // ÒÑ´æ¶¯×÷ÅäÖÃ¿â
+    FSuppressOpsCombo: Boolean;
+    FOps: TMouseOpArray;
+    FOpsRecording: Boolean;
+    FOpsLastTick: DWORD;
+    FOpsPendingValid: Boolean;
+    FOpsPendingTick: DWORD;
+    FActiveOps: TMouseOpArray;
+    FActiveOpsIdx: Integer;
+    FActiveOpsTaskIdx: Integer;
+    FActiveOpsRunning: Boolean;
+    FActiveOpsDue: TDateTime;
+    FLeftDown: Boolean;
+    FDownPendingIdx: Integer;
+    FDownTick: DWORD;
+    FDownX, FDownY: Integer;
+    FDragging: Boolean;
     procedure BuildUI;
-    procedure CreateSmallImages;    procedure TimerTick(Sender: TObject);
+    procedure CreateSmallImages;
+    procedure TimerTick(Sender: TObject);
     procedure BtnToggleClick(Sender: TObject);
     procedure BtnAddClick(Sender: TObject);
     procedure BtnDelClick(Sender: TObject);
     procedure BtnTestClick(Sender: TObject);
     procedure BtnPickClick(Sender: TObject);
+    procedure BtnRecordClick(Sender: TObject);
+    procedure BtnAppendClick(Sender: TObject);
+    procedure BtnUndoClick(Sender: TObject);
+    procedure BtnClearClick(Sender: TObject);
+    procedure BtnSaveSeqClick(Sender: TObject);
+    procedure BtnGenTimeClick(Sender: TObject);
+    procedure BtnSaveLibClick(Sender: TObject);
+    procedure BtnUpdateLibClick(Sender: TObject);
+    procedure BtnDelLibClick(Sender: TObject);
+    procedure BtnRunNowClick(Sender: TObject);
+    procedure ComboSeqChange(Sender: TObject);
+    procedure StartSequence(const Pts: TPointArray; AInterval: Integer; ATaskIdx: Integer);
+    procedure RefreshLibCombo(SelectIdx: Integer = -1);
+    procedure SaveSeqLib;
+    procedure LoadSeqLib;
+    procedure FillTimeAuto;
+    procedure HandleOpsLeftDown(X, Y: Integer; Tick: DWORD);
+    procedure HandleOpsLeftUp(X, Y: Integer; Tick: DWORD);
+    procedure HandleOpsMove(X, Y: Integer);
+    procedure HandleOpsRightDown(X, Y: Integer; Tick: DWORD);
+    procedure HandleOpsKeyDown(VK: Integer; Tick: DWORD);
+    procedure AddOpsEvent(Kind: TOpKind; X, Y: Integer; Tick: DWORD);
+    procedure AddKeyOp(VK: Integer; Tick: DWORD);
+    procedure DoKeyClick(VK, Mods: Integer);
+    procedure MouseAbsMove(X, Y: Integer);
+    procedure RefreshOpsList;
+    procedure StartOpsRecording;
+    procedure StopOpsRecording;
+    procedure BtnOpsRecClick(Sender: TObject);
+    procedure BtnOpsUndoClick(Sender: TObject);
+    procedure BtnOpsClearClick(Sender: TObject);
+    procedure BtnOpsRunNowClick(Sender: TObject);
+    procedure BtnOpsSaveTaskClick(Sender: TObject);
+    procedure BtnOpsGenTimeClick(Sender: TObject);
+    procedure BtnOpsSaveLibClick(Sender: TObject);
+    procedure BtnOpsUpdateLibClick(Sender: TObject);
+    procedure BtnOpsDelLibClick(Sender: TObject);
+    procedure ComboOpsChange(Sender: TObject);
+    procedure RefreshOpsCombo(SelectIdx: Integer = -1);
+    procedure SaveOpsLib;
+    procedure LoadOpsLib;
+    procedure BtnAdvClick(Sender: TObject);
+    procedure StartOps(const Ops: TMouseOpArray; ATaskIdx: Integer);
+    procedure DoOpClick(const Op: TMouseOp);
+    procedure AddSeqPoint(X, Y: Integer);
+    procedure AddSeqPointAtCursor;
+    procedure RefreshPointsList;
+    procedure ClearSeqPoints;
+    procedure StartRecording;
+    procedure StopRecording;
     procedure ListItemClick(Sender: TObject);
     procedure TimeLabelClick(Sender: TObject);
     procedure HotKeyMsg(var Msg: TMessage); message WM_HOTKEY;
@@ -100,7 +233,7 @@ begin
   Buf := Trim(S);
   if Buf = '' then Exit;
   for I := 1 to Length(Buf) do
-    if (Buf[I] = '.') or (Buf[I] = #$FF1A) then // '.' æˆ–å…¨è§’'ï¼š'
+    if (Buf[I] = '.') or (Buf[I] = #$FF1A) then // '.' »òÈ«½Ç'£º'
       Buf[I] := ':';
   for I := 0 to 2 do Parts[I] := -1;
   P := 0;
@@ -161,16 +294,348 @@ begin
   if not Result then D := 0;
 end;
 
+function PointsToStr(const Pts: TPointArray): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(Pts) do
+  begin
+    if I > 0 then Result := Result + ';';
+    Result := Result + Format('%d,%d', [Pts[I].X, Pts[I].Y]);
+  end;
+end;
+
+procedure StrToPoints(const S: string; out Pts: TPointArray);
+var
+  I, C: Integer;
+  Seg: string;
+  X, Y: Integer;
+begin
+  SetLength(Pts, 0);
+  Seg := '';
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I > Length(S)) or (S[I] = ';') then
+    begin
+      if Seg <> '' then
+      begin
+        C := Pos(',', Seg);
+        if C > 0 then
+        begin
+          X := StrToIntDef(Copy(Seg, 1, C - 1), 0);
+          Y := StrToIntDef(Copy(Seg, C + 1, Length(Seg)), 0);
+          SetLength(Pts, Length(Pts) + 1);
+          Pts[High(Pts)] := Point(X, Y);
+        end;
+      end;
+      Seg := '';
+    end
+    else
+      Seg := Seg + S[I];
+  end;
+end;
+
+function KeyName(VK: Integer): string;
+var
+  Scan: DWORD;
+  LP: LPARAM;
+  Buf: array[0..63] of Char;
+begin
+  Scan := MapVirtualKey(VK, 0);
+  LP := LPARAM(Scan shl 16);
+  if ((VK >= VK_PRIOR) and (VK <= VK_DOWN)) or (VK = VK_INSERT) or (VK = VK_DELETE) or
+     (VK = VK_LWIN) or (VK = VK_RWIN) then
+    LP := LP or $01000000; // À©Õ¹¼ü
+  if GetKeyNameText(LP, Buf, 64) > 0 then
+    Result := Buf
+  else
+    Result := 'VK' + IntToHex(VK, 2);
+end;
+
+function ModsText(Mods: Integer): string;
+begin
+  Result := '';
+  if (Mods and MOD_CTRL) <> 0 then Result := Result + 'Ctrl+';
+  if (Mods and MOD_ALT) <> 0 then Result := Result + 'Alt+';
+  if (Mods and MOD_SHIFT) <> 0 then Result := Result + 'Shift+';
+  if (Mods and MOD_WIN) <> 0 then Result := Result + 'Win+';
+end;
+
+function OpToDisplay(const Op: TMouseOp): string;
+begin
+  case Op.Kind of
+    opDouble: Result := Format('Ë«»÷ (%d, %d)', [Op.X, Op.Y]);
+    opRight: Result := Format('ÓÒ¼ü (%d, %d)', [Op.X, Op.Y]);
+    opDrag: Result := Format('ÍÏ×§ (%d, %d) ¡ú (%d, %d) ºÄÊ±%dms',
+      [Op.X, Op.Y, Op.EndX, Op.EndY, Op.DurationMs]);
+    opKey: Result := '°´¼ü ' + ModsText(Op.Y) + KeyName(Op.X);
+  else
+    Result := Format('µ¥»÷ (%d, %d)', [Op.X, Op.Y]);
+  end;
+end;
+
+function OpKindToCode(Kind: TOpKind): Integer;
+begin
+  case Kind of
+    opDouble: Result := 2;
+    opRight: Result := 3;
+    opDrag: Result := 4;
+    opKey: Result := 5;
+  else
+    Result := 1;
+  end;
+end;
+
+function CodeToOpKind(Code: Integer): TOpKind;
+begin
+  case Code of
+    2: Result := opDouble;
+    3: Result := opRight;
+    4: Result := opDrag;
+    5: Result := opKey;
+  else
+    Result := opLeft;
+  end;
+end;
+
+function OpsToStr(const Ops: TMouseOpArray): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(Ops) do
+  begin
+    if I > 0 then Result := Result + ';';
+    case Ops[I].Kind of
+      opDrag:
+        Result := Result + Format('4,%d,%d,%d,%d,%d,%d',
+          [Ops[I].X, Ops[I].Y, Ops[I].DelayMs, Ops[I].EndX, Ops[I].EndY, Ops[I].DurationMs]);
+      opKey:
+        Result := Result + Format('5,%d,%d,%d',
+          [Ops[I].X, Ops[I].Y, Ops[I].DelayMs]);
+    else
+      Result := Result + Format('%d,%d,%d,%d',
+        [OpKindToCode(Ops[I].Kind), Ops[I].X, Ops[I].Y, Ops[I].DelayMs]);
+    end;
+  end;
+end;
+
+procedure StrToOps(const S: string; out Ops: TMouseOpArray);
+var
+  I: Integer;
+  Seg: string;
+  Parts: array[0..7] of Integer;
+
+  procedure ParseSeg(const A: string);
+  var
+    J, P, N: Integer;
+    Op: TMouseOp;
+  begin
+    for J := 0 to 7 do Parts[J] := 0;
+    P := 1;
+    N := 0;
+    for J := 1 to Length(A) + 1 do
+      if (J > Length(A)) or (A[J] = ',') then
+      begin
+        if N <= 7 then Parts[N] := StrToIntDef(Copy(A, P, J - P), 0);
+        Inc(N);
+        P := J + 1;
+      end;
+    FillChar(Op, SizeOf(Op), 0);
+    case Parts[0] of
+      4:
+        if N >= 7 then
+        begin
+          Op.Kind := opDrag;
+          Op.X := Parts[1];
+          Op.Y := Parts[2];
+          Op.DelayMs := Parts[3];
+          Op.EndX := Parts[4];
+          Op.EndY := Parts[5];
+          Op.DurationMs := Parts[6];
+        end
+        else Exit;
+      5:
+        if N >= 4 then
+        begin
+          Op.Kind := opKey;
+          Op.X := Parts[1]; // ĞéÄâ¼üÂë
+          Op.Y := Parts[2]; // ĞŞÊÎ¼üÑÚÂë
+          Op.DelayMs := Parts[3];
+        end
+        else Exit;
+    else
+      if N >= 4 then // kind,x,y,delay
+      begin
+        Op.Kind := CodeToOpKind(Parts[0]);
+        Op.X := Parts[1];
+        Op.Y := Parts[2];
+        Op.DelayMs := Parts[3];
+      end
+      else Exit;
+    end;
+    if Op.DelayMs < 0 then Op.DelayMs := 0;
+    if Op.DurationMs < 0 then Op.DurationMs := 0;
+    SetLength(Ops, Length(Ops) + 1);
+    Ops[High(Ops)] := Op;
+  end;
+
+begin
+  SetLength(Ops, 0);
+  Seg := '';
+  for I := 1 to Length(S) + 1 do
+  begin
+    if (I > Length(S)) or (S[I] = ';') then
+    begin
+      if Seg <> '' then ParseSeg(Seg);
+      Seg := '';
+    end
+    else
+      Seg := Seg + S[I];
+  end;
+end;
+
+var
+  GMouseHook: HHOOK = 0;
+  GKeyHook: HHOOK = 0;
+  GKeyDownState: array[0..255] of Boolean;
+  GRecForm: TMainForm = nil;
+
+function PointOnOwnWindow(const P: TPoint): Boolean;
+var
+  HW: HWND;
+  PID: DWORD;
+begin
+  Result := False;
+  HW := WindowFromPoint(P);
+  if HW = 0 then Exit;
+  PID := 0;
+  GetWindowThreadProcessId(HW, @PID);
+  Result := (PID = GetCurrentProcessId);
+end;
+
+function MouseHookProc(nCode: Integer; wParam: WPARAM; lParam: LPARAM): LRESULT; stdcall;
+type
+  PMSLL = ^TMSLL;
+  TMSLL = record
+    pt: TPoint;
+    mouseData: DWORD;
+    flags: DWORD;
+    time: DWORD;
+    dwExtraInfo: ULONG_PTR;
+  end;
+var
+  P: TPoint;
+  Flags: DWORD;
+  Tick: DWORD;
+  Replaying: Boolean;
+begin
+  if (nCode >= 0) and (GRecForm <> nil) then
+  begin
+    P := PMSLL(lParam)^.pt;
+    Flags := PMSLL(lParam)^.flags;
+    Tick := GetTickCount;
+    // Ö»ÔÚ»Ø·Å½øĞĞÊ±ºöÂÔ±¾³ÌĞò×ÔÉí×¢ÈëµÄÄ£ÄâÊÂ¼ş£¨±ÜÃâ°Ñ»Ø·Åµã»÷Â¼½øÈ¥£©£»
+    // ÓÃ»§Í¨¹ıÔ¶³Ì×ÀÃæµÈ²úÉúµÄ×¢ÈëÊÂ¼şÈÔĞèÒª±»¼ÇÂ¼
+    Replaying := GRecForm.FActiveOpsRunning or GRecForm.FActiveSeqRunning;
+    if not (((Flags and LLMHF_INJECTED) <> 0) and Replaying) then
+    begin
+      if GRecForm.FRecording and (wParam = WM_LBUTTONDOWN) then
+      begin
+        if not PointOnOwnWindow(P) then
+          GRecForm.AddSeqPoint(P.X, P.Y);
+      end
+      else if GRecForm.FOpsRecording then
+      begin
+        case wParam of
+          WM_LBUTTONDOWN:
+            if not PointOnOwnWindow(P) then
+              GRecForm.HandleOpsLeftDown(P.X, P.Y, Tick);
+          WM_LBUTTONUP:
+            GRecForm.HandleOpsLeftUp(P.X, P.Y, Tick);
+          WM_MOUSEMOVE:
+            GRecForm.HandleOpsMove(P.X, P.Y);
+          WM_RBUTTONDOWN:
+            if not PointOnOwnWindow(P) then
+              GRecForm.HandleOpsRightDown(P.X, P.Y, Tick);
+        end;
+      end;
+    end;
+  end;
+  Result := CallNextHookEx(GMouseHook, nCode, wParam, lParam);
+end;
+
+function KeyboardHookProc(nCode: Integer; wParam: WPARAM; lParam: LPARAM): LRESULT; stdcall;
+type
+  PKBDLL = ^TKBDLL;
+  TKBDLL = record
+    vkCode: DWORD;
+    scanCode: DWORD;
+    flags: DWORD;
+    time: DWORD;
+    dwExtraInfo: ULONG_PTR;
+  end;
+var
+  K: PKBDLL;
+  VK: Integer;
+  FG: HWND;
+  PID: DWORD;
+  Replaying: Boolean;
+begin
+  if (nCode >= 0) and (GRecForm <> nil) and GRecForm.FOpsRecording then
+  begin
+    K := PKBDLL(lParam);
+    VK := Integer(K.vkCode);
+    if (VK >= 0) and (VK <= 255) then
+    begin
+      if (wParam = WM_KEYDOWN) or (wParam = WM_SYSKEYDOWN) then
+      begin
+        if not GKeyDownState[VK] then // ºöÂÔ°´×¡²»·ÅµÄ×Ô¶¯ÖØ¸´
+        begin
+          GKeyDownState[VK] := True;
+          Replaying := GRecForm.FActiveOpsRunning or GRecForm.FActiveSeqRunning;
+          if not (((K.flags and LLKHF_INJECTED) <> 0) and Replaying) then
+          begin
+            // ½¹µãÔÚ±¾³ÌĞò´°¿ÚÄÚ£¨ÀıÈçÕıÔÚ±à¼­Ê±¼ä/±¸×¢£©Ê±²»¼ÇÂ¼¼üÅÌ
+            FG := GetForegroundWindow;
+            PID := 0;
+            if FG <> 0 then GetWindowThreadProcessId(FG, @PID);
+            if PID <> GetCurrentProcessId then
+              GRecForm.HandleOpsKeyDown(VK, GetTickCount);
+          end;
+        end;
+      end
+      else if (wParam = WM_KEYUP) or (wParam = WM_SYSKEYUP) then
+        GKeyDownState[VK] := False;
+    end;
+  end;
+  Result := CallNextHookEx(GKeyHook, nCode, wParam, lParam);
+end;
+
 { TMainForm }
 
 constructor TMainForm.Create(AOwner: TComponent);
 begin
   inherited CreateNew(AOwner);
+  GRecForm := Self;
+  FActiveSeqTaskIdx := -1;
+  FActiveSeqRunning := False;
+  FActiveOpsTaskIdx := -1;
+  FActiveOpsRunning := False;
+  FRecording := False;
+  FOpsRecording := False;
   BuildUI;
-  Icon.Handle := CopyIcon(LoadIcon(HInstance, 'MAINICON')); // çª—å£/ä»»åŠ¡æ å›¾æ ‡ï¼šçº¢è‰²æ—¶é’Ÿ
+  Icon.Handle := CopyIcon(LoadIcon(HInstance, 'MAINICON')); // ´°¿Ú/ÈÎÎñÀ¸Í¼±ê£ººìÉ«Ê±ÖÓ
   LoadTasks;
+  LoadSeqLib;
+  RefreshLibCombo(-1);
+  LoadOpsLib;
+  RefreshOpsCombo(-1);
   RegisterHotKey(Handle, HOTKEY_PICK, 0, VK_F8);
-  RegisterHotKey(Handle, HOTKEY_TOGGLE, 0, VK_F9);
+  RegisterHotKey(Handle, HOTKEY_TOGGLE, 0, VK_F10);
+  RegisterHotKey(Handle, HOTKEY_ADD, 0, VK_F9);
+  RegisterHotKey(Handle, HOTKEY_APPEND, 0, VK_F7);
   FLastClockSecond := -1;
   UpdateClock;
   RefreshList;
@@ -179,9 +644,24 @@ end;
 
 destructor TMainForm.Destroy;
 begin
+  if GMouseHook <> 0 then
+  begin
+    UnhookWindowsHookEx(GMouseHook);
+    GMouseHook := 0;
+  end;
+  if GKeyHook <> 0 then
+  begin
+    UnhookWindowsHookEx(GKeyHook);
+    GKeyHook := 0;
+  end;
+  GRecForm := nil;
   HideTrayIcon;
   UnregisterHotKey(Handle, HOTKEY_PICK);
   UnregisterHotKey(Handle, HOTKEY_TOGGLE);
+  UnregisterHotKey(Handle, HOTKEY_ADD);
+  UnregisterHotKey(Handle, HOTKEY_APPEND);
+  SaveSeqLib;
+  SaveOpsLib;
   SaveTasks;
   inherited Destroy;
 end;
@@ -194,7 +674,7 @@ begin
   FSmallImages := TImageList.Create(Self);
   FSmallImages.Width := 16;
   FSmallImages.Height := 16;
-  // åˆ—è¡¨â€œæœªæ‰§è¡Œâ€æ ‡è®°ï¼šèµ„æºé‡Œçš„çº¢è‰²å°é’Ÿå›¾æ ‡ï¼ˆ16x16ï¼‰
+  // ÁĞ±í¡°Î´Ö´ĞĞ¡±±ê¼Ç£º×ÊÔ´ÀïµÄºìÉ«Ğ¡ÖÓÍ¼±ê£¨16x16£©
   HIco := LoadImage(HInstance, 'CLOCK16', IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
   if HIco <> 0 then
   begin
@@ -213,10 +693,10 @@ var
   Lbl: TLabel;
   Col: TListColumn;
 begin
-  Caption := 'TimeClick - å®šæ—¶ç‚¹å‡»å·¥å…·';
+  Caption := 'TimeClick - ¶¨Ê±µã»÷¹¤¾ß';
   BorderStyle := bsSingle;
   ClientWidth := 820;
-  ClientHeight := 450;
+  ClientHeight := 404;
   Position := poScreenCenter;
   Font.Name := 'Microsoft YaHei UI';
   Font.Size := 9;
@@ -227,7 +707,7 @@ begin
   FClockLabel.SetBounds(16, 14, 300, 28);
   FClockLabel.Font.Size := 12;
   FClockLabel.Font.Style := [fsBold];
-  FClockLabel.Caption := 'å½“å‰æ—¶é—´ --:--:--';
+  FClockLabel.Caption := 'µ±Ç°Ê±¼ä --:--:--';
 
   FStateLabel := TLabel.Create(Self);
   FStateLabel.Parent := Self;
@@ -256,16 +736,16 @@ begin
   FListView.HideSelection := False;
   FListView.GridLines := True;
   FListView.OnClick := ListItemClick;
-  Col := FListView.Columns.Add; Col.Caption := 'æ—¶é—´'; Col.Width := 90;
+  Col := FListView.Columns.Add; Col.Caption := 'Ê±¼ä'; Col.Width := 90;
   Col := FListView.Columns.Add; Col.Caption := 'X'; Col.Width := 60;
   Col := FListView.Columns.Add; Col.Caption := 'Y'; Col.Width := 60;
-  Col := FListView.Columns.Add; Col.Caption := 'å¤‡æ³¨'; Col.Width := 400;
-  Col := FListView.Columns.Add; Col.Caption := 'çŠ¶æ€'; Col.Width := 150;
+  Col := FListView.Columns.Add; Col.Caption := '±¸×¢'; Col.Width := 400;
+  Col := FListView.Columns.Add; Col.Caption := '×´Ì¬'; Col.Width := 150;
 
   Lbl := TLabel.Create(Self);
   Lbl.Parent := Self;
   Lbl.SetBounds(16, 308, 100, 18);
-  Lbl.Caption := 'æ—¶é—´(HH:MM:SS)';
+  Lbl.Caption := 'Ê±¼ä(HH:MM:SS)';
   FTimeLabel := Lbl;
   FTimeLabel.Cursor := crHandPoint;
   FTimeLabel.OnClick := TimeLabelClick;
@@ -296,7 +776,7 @@ begin
   Lbl := TLabel.Create(Self);
   Lbl.Parent := Self;
   Lbl.SetBounds(402, 306, 36, 18);
-  Lbl.Caption := 'å¤‡æ³¨:';
+  Lbl.Caption := '±¸×¢:';
 
   FEdNote := TEdit.Create(Self);
   FEdNote.Parent := Self;
@@ -305,44 +785,253 @@ begin
   FBtnAdd := TButton.Create(Self);
   FBtnAdd.Parent := Self;
   FBtnAdd.SetBounds(16, 346, 86, 30);
-  FBtnAdd.Caption := 'æ·»åŠ ä»»åŠ¡';
+  FBtnAdd.Caption := 'Ìí¼ÓÈÎÎñ (F9)';
   FBtnAdd.OnClick := BtnAddClick;
 
   FBtnDel := TButton.Create(Self);
   FBtnDel.Parent := Self;
   FBtnDel.SetBounds(112, 346, 96, 30);
-  FBtnDel.Caption := 'åˆ é™¤é€‰ä¸­';
+  FBtnDel.Caption := 'É¾³ıÑ¡ÖĞ';
   FBtnDel.OnClick := BtnDelClick;
 
   FBtnTest := TButton.Create(Self);
   FBtnTest.Parent := Self;
   FBtnTest.SetBounds(218, 346, 86, 30);
-  FBtnTest.Caption := 'æµ‹è¯•ç‚¹å‡»';
+  FBtnTest.Caption := '²âÊÔµã»÷';
   FBtnTest.OnClick := BtnTestClick;
 
   FBtnPick := TButton.Create(Self);
   FBtnPick.Parent := Self;
   FBtnPick.SetBounds(314, 346, 150, 30);
-  FBtnPick.Caption := 'æ‹¾å–åæ ‡ (F8)';
+  FBtnPick.Caption := 'Ê°È¡×ø±ê (F8)';
   FBtnPick.OnClick := BtnPickClick;
 
   FChkRestore := TCheckBox.Create(Self);
   FChkRestore.Parent := Self;
-  FChkRestore.SetBounds(480, 352, 170, 20);
-  FChkRestore.Caption := 'ç‚¹å‡»åæ¢å¤é¼ æ ‡ä½ç½®';
+  FChkRestore.SetBounds(470, 352, 160, 20);
+  FChkRestore.Caption := 'µã»÷ºó»Ö¸´Êó±êÎ»ÖÃ';
 
   FStatusBar := TStatusBar.Create(Self);
   FStatusBar.Parent := Self;
   FStatusBar.SimplePanel := True;
   FStatusBar.SimpleText := '';
 
+  // ---- ÏÂ·½Ä£Ê½Çø£ºÑ¡Ïî¿¨£¨Á¬Ğøµã»÷ĞòÁĞ / ¶¯×÷Â¼ÖÆ£© ----
+  FPageControl := TPageControl.Create(Self);
+  FPageControl.Parent := Self;
+  FPageControl.SetBounds(16, 386, 788, 262);
+
+  // ---- Ñ¡Ïî¿¨1£ºÁ¬Ğøµã»÷ĞòÁĞ ----
+  FTabSeq := TTabSheet.Create(FPageControl);
+  FTabSeq.PageControl := FPageControl;
+  FTabSeq.Caption := 'Á¬Ğøµã»÷ĞòÁĞ';
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := FTabSeq;
+  Lbl.SetBounds(12, 12, 56, 18);
+  Lbl.Caption := 'ÒÑ´æĞòÁĞ:';
+
+  FComboSeq := TComboBox.Create(Self);
+  FComboSeq.Parent := FTabSeq;
+  FComboSeq.SetBounds(70, 8, 268, 24);
+  FComboSeq.Style := csDropDownList;
+  FComboSeq.OnChange := ComboSeqChange;
+
+  FBtnSaveLib := TButton.Create(Self);
+  FBtnSaveLib.Parent := FTabSeq;
+  FBtnSaveLib.SetBounds(346, 8, 86, 28);
+  FBtnSaveLib.Caption := '±£´æĞÂĞòÁĞ';
+  FBtnSaveLib.OnClick := BtnSaveLibClick;
+
+  FBtnUpdateLib := TButton.Create(Self);
+  FBtnUpdateLib.Parent := FTabSeq;
+  FBtnUpdateLib.SetBounds(436, 8, 76, 28);
+  FBtnUpdateLib.Caption := '¸üĞÂĞòÁĞ';
+  FBtnUpdateLib.OnClick := BtnUpdateLibClick;
+
+  FBtnDelLib := TButton.Create(Self);
+  FBtnDelLib.Parent := FTabSeq;
+  FBtnDelLib.SetBounds(516, 8, 76, 28);
+  FBtnDelLib.Caption := 'É¾³ıĞòÁĞ';
+  FBtnDelLib.OnClick := BtnDelLibClick;
+
+  FBtnRunNow := TButton.Create(Self);
+  FBtnRunNow.Parent := FTabSeq;
+  FBtnRunNow.SetBounds(602, 8, 116, 28);
+  FBtnRunNow.Caption := 'Á¢¼´Ö´ĞĞĞòÁĞ';
+  FBtnRunNow.OnClick := BtnRunNowClick;
+
+  FListPoints := TListBox.Create(Self);
+  FListPoints.Parent := FTabSeq;
+  FListPoints.SetBounds(12, 44, 250, 180);
+  FListPoints.TabStop := False;
+
+  FBtnRecord := TButton.Create(Self);
+  FBtnRecord.Parent := FTabSeq;
+  FBtnRecord.SetBounds(274, 44, 128, 28);
+  FBtnRecord.Caption := '¡ñ Â¼ÖÆµã»÷';
+  FBtnRecord.OnClick := BtnRecordClick;
+
+  FBtnAppend := TButton.Create(Self);
+  FBtnAppend.Parent := FTabSeq;
+  FBtnAppend.SetBounds(274, 78, 128, 28);
+  FBtnAppend.Caption := '×·¼Ó×ø±ê (F7)';
+  FBtnAppend.OnClick := BtnAppendClick;
+
+  FBtnUndo := TButton.Create(Self);
+  FBtnUndo.Parent := FTabSeq;
+  FBtnUndo.SetBounds(408, 44, 84, 28);
+  FBtnUndo.Caption := '³·ÏúÄ©µã';
+  FBtnUndo.OnClick := BtnUndoClick;
+
+  FBtnClear := TButton.Create(Self);
+  FBtnClear.Parent := FTabSeq;
+  FBtnClear.SetBounds(408, 78, 84, 28);
+  FBtnClear.Caption := 'Çå¿Õ';
+  FBtnClear.OnClick := BtnClearClick;
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := FTabSeq;
+  Lbl.SetBounds(508, 46, 76, 18);
+  Lbl.Caption := '¼ä¸ô(ºÁÃë):';
+
+  FEdInterval := TEdit.Create(Self);
+  FEdInterval.Parent := FTabSeq;
+  FEdInterval.SetBounds(508, 70, 56, 24);
+  FEdInterval.Text := '500';
+
+  FBtnSaveSeq := TButton.Create(Self);
+  FBtnSaveSeq.Parent := FTabSeq;
+  FBtnSaveSeq.SetBounds(584, 44, 180, 30);
+  FBtnSaveSeq.Caption := '±£´æÎª¶¨Ê±ÈÎÎñ';
+  FBtnSaveSeq.OnClick := BtnSaveSeqClick;
+
+  FBtnGenTime := TButton.Create(Self);
+  FBtnGenTime.Parent := FTabSeq;
+  FBtnGenTime.SetBounds(584, 80, 110, 28);
+  FBtnGenTime.Caption := 'Éú³ÉÊ±¼ä';
+  FBtnGenTime.OnClick := BtnGenTimeClick;
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := FTabSeq;
+  Lbl.AutoSize := False;
+  Lbl.SetBounds(508, 112, 258, 60);
+  Lbl.WordWrap := True;
+  Lbl.Font.Size := 8;
+  Lbl.Font.Color := clGray;
+  Lbl.Caption := '¡°Éú³ÉÊ±¼ä¡±£ºÃë¡Ü30 ÌîÏÂÒ»·ÖÖÓ¡¢>30 ÌîÏÂÁ½·ÖÖÓ£¬ÃëÎ» 00£»¡°±£´æÎª¶¨Ê±ÈÎÎñ¡±Ê¹ÓÃÉÏ·½µÄÊ±¼ä/±¸×¢¡£';
+
+  // ---- Ñ¡Ïî¿¨2£º¶¯×÷Â¼ÖÆ£¨Êó±ê²Ù×÷ĞòÁĞ£© ----
+  FTabOps := TTabSheet.Create(FPageControl);
+  FTabOps.PageControl := FPageControl;
+  FTabOps.Caption := '¶¯×÷Â¼ÖÆ£¨ÆÁÄ»²Ù×÷£©';
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := FTabOps;
+  Lbl.SetBounds(12, 12, 60, 18);
+  Lbl.Caption := 'ÒÑ´æ¶¯×÷:';
+
+  FComboOps := TComboBox.Create(Self);
+  FComboOps.Parent := FTabOps;
+  FComboOps.SetBounds(74, 8, 250, 24);
+  FComboOps.Style := csDropDownList;
+  FComboOps.OnChange := ComboOpsChange;
+
+  FBtnOpsSaveLib := TButton.Create(Self);
+  FBtnOpsSaveLib.Parent := FTabOps;
+  FBtnOpsSaveLib.SetBounds(330, 8, 86, 28);
+  FBtnOpsSaveLib.Caption := '±£´æĞÂ¶¯×÷';
+  FBtnOpsSaveLib.OnClick := BtnOpsSaveLibClick;
+
+  FBtnOpsUpdateLib := TButton.Create(Self);
+  FBtnOpsUpdateLib.Parent := FTabOps;
+  FBtnOpsUpdateLib.SetBounds(420, 8, 76, 28);
+  FBtnOpsUpdateLib.Caption := '¸üĞÂ¶¯×÷';
+  FBtnOpsUpdateLib.OnClick := BtnOpsUpdateLibClick;
+
+  FBtnOpsDelLib := TButton.Create(Self);
+  FBtnOpsDelLib.Parent := FTabOps;
+  FBtnOpsDelLib.SetBounds(500, 8, 76, 28);
+  FBtnOpsDelLib.Caption := 'É¾³ı¶¯×÷';
+  FBtnOpsDelLib.OnClick := BtnOpsDelLibClick;
+
+  FBtnOpsRunNow := TButton.Create(Self);
+  FBtnOpsRunNow.Parent := FTabOps;
+  FBtnOpsRunNow.SetBounds(580, 8, 104, 28);
+  FBtnOpsRunNow.Caption := 'Á¢¼´Ö´ĞĞ';
+  FBtnOpsRunNow.OnClick := BtnOpsRunNowClick;
+
+  FBtnOpsRec := TButton.Create(Self);
+  FBtnOpsRec.Parent := FTabOps;
+  FBtnOpsRec.SetBounds(12, 42, 128, 28);
+  FBtnOpsRec.Caption := '¡ñ Â¼ÖÆ²Ù×÷';
+  FBtnOpsRec.OnClick := BtnOpsRecClick;
+
+  FChkOpsAppend := TCheckBox.Create(Self);
+  FChkOpsAppend.Parent := FTabOps;
+  FChkOpsAppend.SetBounds(146, 46, 72, 20);
+  FChkOpsAppend.Caption := '×·¼ÓÂ¼ÖÆ';
+
+  FBtnOpsUndo := TButton.Create(Self);
+  FBtnOpsUndo.Parent := FTabOps;
+  FBtnOpsUndo.SetBounds(222, 42, 80, 28);
+  FBtnOpsUndo.Caption := '³·ÏúÄ©Ìõ';
+  FBtnOpsUndo.OnClick := BtnOpsUndoClick;
+
+  FBtnOpsClear := TButton.Create(Self);
+  FBtnOpsClear.Parent := FTabOps;
+  FBtnOpsClear.SetBounds(306, 42, 64, 28);
+  FBtnOpsClear.Caption := 'Çå¿Õ';
+  FBtnOpsClear.OnClick := BtnOpsClearClick;
+
+  FBtnOpsSaveTask := TButton.Create(Self);
+  FBtnOpsSaveTask.Parent := FTabOps;
+  FBtnOpsSaveTask.SetBounds(376, 42, 170, 30);
+  FBtnOpsSaveTask.Caption := '±£´æÎª¶¨Ê±ÈÎÎñ';
+  FBtnOpsSaveTask.OnClick := BtnOpsSaveTaskClick;
+
+  FBtnOpsGenTime := TButton.Create(Self);
+  FBtnOpsGenTime.Parent := FTabOps;
+  FBtnOpsGenTime.SetBounds(552, 42, 104, 28);
+  FBtnOpsGenTime.Caption := 'Éú³ÉÊ±¼ä';
+  FBtnOpsGenTime.OnClick := BtnOpsGenTimeClick;
+
+  FListOps := TListBox.Create(Self);
+  FListOps.Parent := FTabOps;
+  FListOps.SetBounds(12, 78, 756, 120);
+  FListOps.TabStop := False;
+
+  Lbl := TLabel.Create(Self);
+  Lbl.Parent := FTabOps;
+  Lbl.AutoSize := False;
+  Lbl.SetBounds(12, 202, 756, 32);
+  Lbl.WordWrap := True;
+  Lbl.Font.Size := 8;
+  Lbl.Font.Color := clGray;
+  Lbl.Caption := 'Â¼ÖÆÊó±êµ¥»÷/Ë«»÷/ÓÒ¼ü/ÍÏ×§¼°¼üÅÌ°´¼ü£¨º¬²Ù×÷¼ä¸ô£©£»TimeClick ´°¿ÚÄÚµÄµã»÷Óë¼üÅÌÊäÈë²»»á¼ÇÂ¼¡£±£´æ/Ö´ĞĞÊ¹ÓÃÉÏ·½µÄÊ±¼äÓë±¸×¢¡£';
+
+  FPageControl.ActivePage := FTabOps; // ¸ß¼¶Ä£Ê½Ä¬ÈÏÏÔÊ¾¡°¶¯×÷Â¼ÖÆ¡±Ò³Ç©
+
+  // ---- Ä¬ÈÏÒş²Ø¸ß¼¶¹¦ÄÜ£¬µã¡°¸ß¼¶²Ù×÷¡±Õ¹¿ª ----
+  FBtnTest.Visible := False;
+  FBtnPick.Visible := False;
+  FChkRestore.Visible := False;
+  FPageControl.Visible := False;
+  FAdvVisible := False;
+
+  FBtnAdv := TButton.Create(Self);
+  FBtnAdv.Parent := Self;
+  FBtnAdv.SetBounds(664, 346, 140, 30);
+  FBtnAdv.Caption := '¸ß¼¶²Ù×÷ ¨‹';
+  FBtnAdv.OnClick := BtnAdvClick;
+
   FPopupMenu := TPopupMenu.Create(Self);
   FMiShow := TMenuItem.Create(FPopupMenu);
-  FMiShow.Caption := 'æ˜¾ç¤ºä¸»çª—å£';
+  FMiShow.Caption := 'ÏÔÊ¾Ö÷´°¿Ú';
   FMiShow.OnClick := MiShowClick;
   FPopupMenu.Items.Add(FMiShow);
   FMiExit := TMenuItem.Create(FPopupMenu);
-  FMiExit.Caption := 'é€€å‡º';
+  FMiExit.Caption := 'ÍË³ö';
   FMiExit.OnClick := MiExitClick;
   FPopupMenu.Items.Add(FMiExit);
 
@@ -367,7 +1056,7 @@ begin
   if SecNow <> FLastClockSecond then
   begin
     FLastClockSecond := SecNow;
-    FClockLabel.Caption := 'å½“å‰æ—¶é—´ ' + FormatDateTime('yyyy-mm-dd hh:nn:ss', N);
+    FClockLabel.Caption := 'µ±Ç°Ê±¼ä ' + FormatDateTime('yyyy-mm-dd hh:nn:ss', N);
     UpdateStateLabel;
   end;
 end;
@@ -384,12 +1073,12 @@ begin
   if FArmed then
   begin
     FStateLabel.Font.Color := RGB(0, 140, 0);
-    StateTxt := 'â— è¿è¡Œä¸­';
+    StateTxt := '¡ñ ÔËĞĞÖĞ';
   end
   else
   begin
     FStateLabel.Font.Color := clRed;
-    StateTxt := 'â—‹ å·²åœæ­¢';
+    StateTxt := '¡ğ ÒÑÍ£Ö¹';
   end;
 
   NowTime := TimeOf(Now);
@@ -399,7 +1088,7 @@ begin
   begin
     NextTime := FTasks[I].Time;
     if (DateOf(FTasks[I].LastFired) = DateOf(Now)) or (NextTime < NowTime) then
-      NextTime := NextTime + 1; // ä»Šå¤©å·²æ‰§è¡Œæˆ–å·²è¿‡ç‚¹ï¼Œç®—æ˜å¤©
+      NextTime := NextTime + 1; // ½ñÌìÒÑÖ´ĞĞ»òÒÑ¹ıµã£¬ËãÃ÷Ìì
     if (not HasNext) or (NextTime < Best) then
     begin
       Best := NextTime;
@@ -413,28 +1102,35 @@ begin
     if Delta < 0 then Delta := 0;
     Secs := Round(Delta * SecsPerDay);
     if Secs >= 3600 then
-      Remain := Format('%då°æ—¶%02dåˆ†%02dç§’', [Secs div 3600, (Secs div 60) mod 60, Secs mod 60])
+      Remain := Format('%dĞ¡Ê±%02d·Ö%02dÃë', [Secs div 3600, (Secs div 60) mod 60, Secs mod 60])
     else
-      Remain := Format('%dåˆ†%02dç§’', [Secs div 60, Secs mod 60]);
-    FStateLabel.Caption := Format('%sã€€ä¸‹ä¸€ä»»åŠ¡ %sï¼ˆ%s åï¼‰',
+      Remain := Format('%d·Ö%02dÃë', [Secs div 60, Secs mod 60]);
+    FStateLabel.Caption := Format('%s¡¡ÏÂÒ»ÈÎÎñ %s£¨%s ºó£©',
       [StateTxt, FormatDateTime('hh:nn:ss', Best), Remain]);
   end
   else
-    FStateLabel.Caption := StateTxt + 'ã€€æš‚æ— ä»»åŠ¡';
+    FStateLabel.Caption := StateTxt + '¡¡ÔİÎŞÈÎÎñ';
 end;
 
 procedure TMainForm.SetArmed(AValue: Boolean);
 begin
   FArmed := AValue;
+  if not FArmed then
+  begin
+    FActiveSeqRunning := False; // Í£Ö¹Ê±ÖĞÖ¹ÕıÔÚÖ´ĞĞµÄĞòÁĞ
+    FActiveSeqTaskIdx := -1;
+    FActiveOpsRunning := False;
+    FActiveOpsTaskIdx := -1;
+  end;
   if FArmed then
   begin
-    FBtnToggle.Caption := 'â–  åœæ­¢ (F9)';
-    Log('è¿è¡Œä¸­ï¼Œç­‰å¾…ä»»åŠ¡æ—¶é—´åˆ°è¾¾...');
+    FBtnToggle.Caption := '¡ö Í£Ö¹ (F10)';
+    Log('ÔËĞĞÖĞ£¬µÈ´ıÈÎÎñÊ±¼äµ½´ï...');
   end
   else
   begin
-    FBtnToggle.Caption := 'â–¶ å¯åŠ¨ (F9)';
-    Log('å·²åœæ­¢ï¼Œåˆ°ç‚¹å°†ä¸ä¼šæ‰§è¡Œä»»åŠ¡');
+    FBtnToggle.Caption := '¡ú Æô¶¯ (F10)';
+    Log('ÒÑÍ£Ö¹£¬µ½µã½«²»»áÖ´ĞĞÈÎÎñ');
   end;
   UpdateStateLabel;
 end;
@@ -452,7 +1148,7 @@ begin
   begin
     FEdX.Text := IntToStr(P.X);
     FEdY.Text := IntToStr(P.Y);
-    Log(Format('å·²è®°å½•åæ ‡ X=%d, Y=%d', [P.X, P.Y]));
+    Log(Format('ÒÑ¼ÇÂ¼×ø±ê X=%d, Y=%d', [P.X, P.Y]));
   end;
 end;
 
@@ -461,7 +1157,7 @@ begin
   FPickWaiting := False;
   FPickDue := 0;
   if Assigned(FBtnPick) then
-    FBtnPick.Caption := 'æ‹¾å–åæ ‡ (F8)';
+    FBtnPick.Caption := 'Ê°È¡×ø±ê (F8)';
 end;
 
 procedure TMainForm.BtnPickClick(Sender: TObject);
@@ -469,8 +1165,1037 @@ begin
   CancelPick;
   FPickWaiting := True;
   FPickDue := IncMillisecond(Now, 3000);
-  FBtnPick.Caption := '3 ç§’åè®°å½•é¼ æ ‡ä½ç½®...';
-  Log('3 ç§’åè®°å½•é¼ æ ‡ä½ç½®ï¼Œè¯·æŠŠé¼ æ ‡ç§»åˆ°ç›®æ ‡ä½ç½®...ï¼ˆF8 ç«‹å³è®°å½•ï¼‰');
+  FBtnPick.Caption := '3 Ãëºó¼ÇÂ¼Êó±êÎ»ÖÃ...';
+  Log('3 Ãëºó¼ÇÂ¼Êó±êÎ»ÖÃ£¬Çë°ÑÊó±êÒÆµ½Ä¿±êÎ»ÖÃ...£¨F8 Á¢¼´¼ÇÂ¼£©');
+end;
+
+procedure TMainForm.RefreshPointsList;
+var
+  I: Integer;
+begin
+  FListPoints.Items.BeginUpdate;
+  try
+    FListPoints.Items.Clear;
+    for I := 0 to High(FSeqPoints) do
+      FListPoints.Items.Add(Format('%d. (%d, %d)', [I + 1, FSeqPoints[I].X, FSeqPoints[I].Y]));
+  finally
+    FListPoints.Items.EndUpdate;
+  end;
+end;
+
+procedure TMainForm.ClearSeqPoints;
+begin
+  SetLength(FSeqPoints, 0);
+  RefreshPointsList;
+end;
+
+procedure TMainForm.AddSeqPoint(X, Y: Integer);
+begin
+  SetLength(FSeqPoints, Length(FSeqPoints) + 1);
+  FSeqPoints[High(FSeqPoints)] := Point(X, Y);
+  RefreshPointsList;
+  FListPoints.ItemIndex := FListPoints.Items.Count - 1;
+  Log(Format('ÒÑ¼ÇÂ¼µã»÷µã #%d (%d, %d)', [Length(FSeqPoints), X, Y]));
+end;
+
+procedure TMainForm.AddSeqPointAtCursor;
+var
+  P: TPoint;
+begin
+  if GetCursorPos(P) then
+    AddSeqPoint(P.X, P.Y);
+end;
+
+procedure TMainForm.StartRecording;
+begin
+  if FOpsRecording then StopOpsRecording;
+  if GMouseHook = 0 then
+  begin
+    GMouseHook := SetWindowsHookEx(WH_MOUSE_LL, @MouseHookProc, HInstance, 0);
+    if GMouseHook = 0 then
+    begin
+      ShowMessage('Êó±ê¹³×Ó°²×°Ê§°Ü£¬ÎŞ·¨Â¼ÖÆµã»÷');
+      Exit;
+    end;
+  end;
+  FRecording := True;
+  FBtnRecord.Caption := '¡ö Í£Ö¹Â¼ÖÆ';
+  Log('Â¼ÖÆÖĞ£ºÔÚÆäËû³ÌĞòÖĞÒÀ´Îµã»÷Òª¼ÇÂ¼µÄÎ»ÖÃ£»»Øµ½±¾´°¿Úµã¡°Í£Ö¹Â¼ÖÆ¡±½áÊø');
+end;
+
+procedure TMainForm.StopRecording;
+begin
+  FRecording := False;
+  if (not FOpsRecording) and (GMouseHook <> 0) then
+  begin
+    UnhookWindowsHookEx(GMouseHook);
+    GMouseHook := 0;
+  end;
+  FBtnRecord.Caption := '¡ñ Â¼ÖÆµã»÷';
+  Log(Format('Â¼ÖÆ½áÊø£¬¹²¼ÇÂ¼ %d ¸öµã»÷µã', [Length(FSeqPoints)]));
+end;
+
+procedure TMainForm.BtnRecordClick(Sender: TObject);
+begin
+  if FRecording then
+    StopRecording
+  else
+    StartRecording;
+end;
+
+procedure TMainForm.BtnAppendClick(Sender: TObject);
+begin
+  FAppendWaiting := True;
+  FAppendDue := IncMillisecond(Now, 3000);
+  FBtnAppend.Caption := '3 Ãëºó×·¼Ó...';
+  Log('3 Ãëºó½«°ÑÊó±êÎ»ÖÃ×·¼Óµ½ĞòÁĞÄ©Î²£¨F7 Á¢¼´×·¼Ó£©');
+end;
+
+procedure TMainForm.BtnUndoClick(Sender: TObject);
+begin
+  if Length(FSeqPoints) > 0 then
+  begin
+    SetLength(FSeqPoints, Length(FSeqPoints) - 1);
+    RefreshPointsList;
+    Log('ÒÑ³·Ïú×îºóÒ»¸öµã');
+  end;
+end;
+
+procedure TMainForm.BtnClearClick(Sender: TObject);
+begin
+  ClearSeqPoints;
+  Log('ÒÑÇå¿ÕĞòÁĞµãÎ»');
+end;
+
+procedure TMainForm.BtnSaveSeqClick(Sender: TObject);
+var
+  T: TDateTime;
+  Interval, I: Integer;
+begin
+  if Length(FSeqPoints) = 0 then
+  begin
+    ShowMessage('»¹Ã»ÓĞ¼ÇÂ¼µã»÷Î»ÖÃ£¬ÇëÏÈ¡°Â¼ÖÆµã»÷¡±»òÓÃ¡°×·¼Ó×ø±ê (F7)¡±Ìí¼ÓµãÎ»');
+    Exit;
+  end;
+  if not ParseTimeStr(FEdTime.Text, T) then
+  begin
+    ShowMessage('Ê±¼ä¸ñÊ½²»ÕıÈ·£¬ÇëÊäÈëÈç 09:30 »ò 09:30:15£¨24 Ğ¡Ê±ÖÆ£©');
+    FEdTime.SetFocus;
+    Exit;
+  end;
+  if not TryStrToInt(Trim(FEdInterval.Text), Interval) or (Interval < 0) or (Interval > 3600000) then
+  begin
+    ShowMessage('¼ä¸ô±ØĞëÊÇ 0 ~ 3600000 Ö®¼äµÄÕûÊı£¨ºÁÃë£©');
+    FEdInterval.SetFocus;
+    Exit;
+  end;
+  // ĞÂÈÎÎñ·ÅÔÚÁĞ±í×îÉÏ·½
+  SetLength(FTasks, Length(FTasks) + 1);
+  for I := High(FTasks) downto 1 do
+    FTasks[I] := FTasks[I - 1];
+  FTasks[0].Time := T;
+  FTasks[0].IsSeq := True;
+  FTasks[0].IntervalMs := Interval;
+  FTasks[0].Points := Copy(FSeqPoints, 0, Length(FSeqPoints));
+  FTasks[0].X := FTasks[0].Points[0].X;
+  FTasks[0].Y := FTasks[0].Points[0].Y;
+  FTasks[0].Note := Trim(FEdNote.Text);
+  FTasks[0].LastFired := 0;
+  FTasks[0].IsOps := False;
+  FTasks[0].Ops := nil;
+  ClearSeqPoints;
+  SaveTasks;
+  RefreshList;
+  if not FArmed then SetArmed(True);
+  if FListView.Items.Count > 0 then
+    FListView.Items[0].Selected := True;
+  Log(Format('ÒÑ±£´æĞòÁĞÈÎÎñ£º%s %d ¸öµã£¬¼ä¸ô %d ms %s',
+    [FormatDateTime('hh:nn:ss', T), Length(FTasks[0].Points), Interval, Trim(FEdNote.Text)]));
+  FEdTime.SetFocus;
+end;
+
+procedure TMainForm.BtnGenTimeClick(Sender: TObject);
+begin
+  FillTimeAuto;
+  Log('ÒÑÉú³ÉÊ±¼ä ' + FEdTime.Text);
+  FEdTime.SetFocus;
+end;
+
+procedure TMainForm.StartSequence(const Pts: TPointArray; AInterval: Integer; ATaskIdx: Integer);
+begin
+  if Length(Pts) = 0 then Exit;
+  FActiveSeq := Copy(Pts, 0, Length(Pts));
+  FActiveSeqInterval := AInterval;
+  FActiveSeqTaskIdx := ATaskIdx;
+  FActiveSeqRunning := True;
+  if (ATaskIdx >= 0) and (ATaskIdx < FListView.Items.Count) then
+  begin
+    FListView.Items[ATaskIdx].ImageIndex := -1;
+    FListView.Items[ATaskIdx].SubItems[3] := Format('Ö´ĞĞÖĞ 1/%d', [Length(FActiveSeq)]);
+  end;
+  DoClick(FActiveSeq[0].X, FActiveSeq[0].Y);
+  if Length(FActiveSeq) <= 1 then
+  begin
+    if (ATaskIdx >= 0) and (ATaskIdx < FListView.Items.Count) then
+      FListView.Items[ATaskIdx].SubItems[3] :=
+        Format('ÒÑµã»÷ %s (%dµã)', [FormatDateTime('hh:nn:ss', Now), Length(FActiveSeq)]);
+    FActiveSeqRunning := False;
+    FActiveSeqTaskIdx := -1;
+  end
+  else
+  begin
+    FActiveSeqIdx := 1;
+    FActiveSeqDue := Now + FActiveSeqInterval / MSecsPerDay;
+  end;
+end;
+
+procedure TMainForm.BtnRunNowClick(Sender: TObject);
+var
+  Interval: Integer;
+begin
+  if Length(FSeqPoints) = 0 then
+  begin
+    ShowMessage('µ±Ç°ĞòÁĞÃ»ÓĞµãÎ»£ºÇëÏÈÂ¼ÖÆ/×·¼Ó×ø±ê£¬»òÔÚ¡°ÒÑ´æĞòÁĞ¡±ÏÂÀ­¿ò»òÈÎÎñÁĞ±íÀïÑ¡ÔñÒÑ´æĞòÁĞ');
+    Exit;
+  end;
+  if not TryStrToInt(Trim(FEdInterval.Text), Interval) or (Interval < 0) or (Interval > 3600000) then
+  begin
+    ShowMessage('¼ä¸ô±ØĞëÊÇ 0 ~ 3600000 Ö®¼äµÄÕûÊı£¨ºÁÃë£©');
+    FEdInterval.SetFocus;
+    Exit;
+  end;
+  Log(Format('Á¢¼´Ö´ĞĞĞòÁĞ£º%d ¸öµã£¬¼ä¸ô %d ms', [Length(FSeqPoints), Interval]));
+  StartSequence(FSeqPoints, Interval, -1);
+end;
+
+procedure TMainForm.RefreshLibCombo(SelectIdx: Integer = -1);
+var
+  I: Integer;
+begin
+  FSuppressCombo := True;
+  try
+    FComboSeq.Items.BeginUpdate;
+    try
+      FComboSeq.Items.Clear;
+      for I := 0 to High(FSeqLib) do
+        FComboSeq.Items.Add(Format('%s£¨%dµã£¬¼ä¸ô%dms£©',
+          [FSeqLib[I].Name, Length(FSeqLib[I].Points), FSeqLib[I].IntervalMs]));
+    finally
+      FComboSeq.Items.EndUpdate;
+    end;
+    if (SelectIdx >= 0) and (SelectIdx < FComboSeq.Items.Count) then
+      FComboSeq.ItemIndex := SelectIdx
+    else
+      FComboSeq.ItemIndex := -1;
+  finally
+    FSuppressCombo := False;
+  end;
+end;
+
+procedure TMainForm.ComboSeqChange(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  if FSuppressCombo then Exit;
+  Idx := FComboSeq.ItemIndex;
+  if (Idx < 0) or (Idx >= Length(FSeqLib)) then Exit;
+  FSeqPoints := Copy(FSeqLib[Idx].Points, 0, Length(FSeqLib[Idx].Points));
+  RefreshPointsList;
+  FEdInterval.Text := IntToStr(FSeqLib[Idx].IntervalMs);
+  FEdNote.Text := FSeqLib[Idx].Note;
+  Log(Format('ÒÑÔØÈëĞòÁĞ¡°%s¡±£º%d ¸öµã£¬¼ä¸ô %d ms£¨¿É±à¼­ºó¡°¸üĞÂĞòÁĞ¡±»ò¡°Á¢¼´Ö´ĞĞĞòÁĞ¡±£©',
+    [FSeqLib[Idx].Name, Length(FSeqLib[Idx].Points), FSeqLib[Idx].IntervalMs]));
+end;
+
+procedure TMainForm.BtnSaveLibClick(Sender: TObject);
+var
+  Interval, I, N, Tries: Integer;
+  Name: string;
+  Exists: Boolean;
+begin
+  if Length(FSeqPoints) = 0 then
+  begin
+    ShowMessage('µ±Ç°ĞòÁĞÃ»ÓĞµãÎ»£ºÇëÏÈÂ¼ÖÆ/×·¼Ó×ø±ê£¬»ò´Ó¡°ÒÑ´æĞòÁĞ¡±Ñ¡ÔñºóÔÙ±£´æ');
+    Exit;
+  end;
+  if not TryStrToInt(Trim(FEdInterval.Text), Interval) or (Interval < 0) or (Interval > 3600000) then
+  begin
+    ShowMessage('¼ä¸ô±ØĞëÊÇ 0 ~ 3600000 Ö®¼äµÄÕûÊı£¨ºÁÃë£©');
+    FEdInterval.SetFocus;
+    Exit;
+  end;
+  // ×Ô¶¯ÃüÃû£ºĞòÁĞN£¨±ÜÃâÖØÃû£©
+  N := Length(FSeqLib) + 1;
+  Tries := 0;
+  repeat
+    Name := Format('ĞòÁĞ%d', [N]);
+    Exists := False;
+    for I := 0 to High(FSeqLib) do
+      if FSeqLib[I].Name = Name then
+      begin
+        Exists := True;
+        Break;
+      end;
+    if Exists then Inc(N);
+    Inc(Tries);
+  until (not Exists) or (Tries > 10000);
+
+  SetLength(FSeqLib, Length(FSeqLib) + 1);
+  FSeqLib[High(FSeqLib)].Name := Name;
+  FSeqLib[High(FSeqLib)].Note := Trim(FEdNote.Text);
+  FSeqLib[High(FSeqLib)].IntervalMs := Interval;
+  FSeqLib[High(FSeqLib)].Points := Copy(FSeqPoints, 0, Length(FSeqPoints));
+  SaveSeqLib;
+  RefreshLibCombo(High(FSeqLib));
+  Log(Format('ÒÑ±£´æĞòÁĞ¡°%s¡±£º%d ¸öµã£¬¼ä¸ô %d ms', [Name, Length(FSeqPoints), Interval]));
+end;
+
+procedure TMainForm.BtnUpdateLibClick(Sender: TObject);
+var
+  Idx, Interval: Integer;
+begin
+  Idx := FComboSeq.ItemIndex;
+  if (Idx < 0) or (Idx >= Length(FSeqLib)) then
+  begin
+    ShowMessage('ÇëÏÈÔÚ¡°ÒÑ´æĞòÁĞ¡±ÏÂÀ­¿òÖĞÑ¡ÖĞÒª¸üĞÂµÄĞòÁĞ');
+    Exit;
+  end;
+  if Length(FSeqPoints) = 0 then
+  begin
+    ShowMessage('µ±Ç°ĞòÁĞÃ»ÓĞµãÎ»£¬ÎŞ·¨¸üĞÂ');
+    Exit;
+  end;
+  if not TryStrToInt(Trim(FEdInterval.Text), Interval) or (Interval < 0) or (Interval > 3600000) then
+  begin
+    ShowMessage('¼ä¸ô±ØĞëÊÇ 0 ~ 3600000 Ö®¼äµÄÕûÊı£¨ºÁÃë£©');
+    FEdInterval.SetFocus;
+    Exit;
+  end;
+  FSeqLib[Idx].Note := Trim(FEdNote.Text);
+  FSeqLib[Idx].IntervalMs := Interval;
+  FSeqLib[Idx].Points := Copy(FSeqPoints, 0, Length(FSeqPoints));
+  SaveSeqLib;
+  RefreshLibCombo(Idx);
+  Log(Format('ÒÑ¸üĞÂĞòÁĞ¡°%s¡±£º%d ¸öµã£¬¼ä¸ô %d ms',
+    [FSeqLib[Idx].Name, Length(FSeqPoints), Interval]));
+end;
+
+procedure TMainForm.BtnDelLibClick(Sender: TObject);
+var
+  Idx, I: Integer;
+begin
+  Idx := FComboSeq.ItemIndex;
+  if (Idx < 0) or (Idx >= Length(FSeqLib)) then
+  begin
+    ShowMessage('ÇëÏÈÔÚ¡°ÒÑ´æĞòÁĞ¡±ÏÂÀ­¿òÖĞÑ¡ÖĞÒªÉ¾³ıµÄĞòÁĞ');
+    Exit;
+  end;
+  for I := Idx to High(FSeqLib) - 1 do
+    FSeqLib[I] := FSeqLib[I + 1];
+  SetLength(FSeqLib, Length(FSeqLib) - 1);
+  SaveSeqLib;
+  RefreshLibCombo(-1);
+  Log('ÒÑÉ¾³ıĞòÁĞ');
+end;
+
+procedure TMainForm.LoadSeqLib;
+var
+  Ini: TIniFile;
+  Cnt, I, Interval: Integer;
+  Pts: TPointArray;
+begin
+  SetLength(FSeqLib, 0);
+  if not FileExists(IniFileName) then Exit;
+  Ini := TIniFile.Create(IniFileName);
+  try
+    Cnt := Ini.ReadInteger('General', 'SeqCount', 0);
+    for I := 0 to Cnt - 1 do
+    begin
+      StrToPoints(Ini.ReadString('SeqLib' + IntToStr(I), 'Points', ''), Pts);
+      if Length(Pts) = 0 then Continue;
+      Interval := Ini.ReadInteger('SeqLib' + IntToStr(I), 'Interval', 500);
+      if Interval < 0 then Interval := 0;
+      SetLength(FSeqLib, Length(FSeqLib) + 1);
+      FSeqLib[High(FSeqLib)].Name := Ini.ReadString('SeqLib' + IntToStr(I), 'Name', 'ĞòÁĞ' + IntToStr(I + 1));
+      FSeqLib[High(FSeqLib)].Note := Ini.ReadString('SeqLib' + IntToStr(I), 'Note', '');
+      FSeqLib[High(FSeqLib)].IntervalMs := Interval;
+      FSeqLib[High(FSeqLib)].Points := Pts;
+    end;
+  finally
+    Ini.Free;
+  end;
+end;
+
+procedure TMainForm.SaveSeqLib;
+var
+  Ini: TIniFile;
+  Sections: TStringList;
+  I: Integer;
+begin
+  try
+    Ini := TIniFile.Create(IniFileName);
+    try
+      Sections := TStringList.Create;
+      try
+        Ini.ReadSections(Sections);
+        for I := 0 to Sections.Count - 1 do
+          if Copy(Sections[I], 1, 6) = 'SeqLib' then
+            Ini.EraseSection(Sections[I]);
+      finally
+        Sections.Free;
+      end;
+      Ini.WriteInteger('General', 'SeqCount', Length(FSeqLib));
+      for I := 0 to High(FSeqLib) do
+      begin
+        Ini.WriteString('SeqLib' + IntToStr(I), 'Name', FSeqLib[I].Name);
+        Ini.WriteString('SeqLib' + IntToStr(I), 'Note', FSeqLib[I].Note);
+        Ini.WriteInteger('SeqLib' + IntToStr(I), 'Interval', FSeqLib[I].IntervalMs);
+        Ini.WriteString('SeqLib' + IntToStr(I), 'Points', PointsToStr(FSeqLib[I].Points));
+      end;
+    finally
+      Ini.Free;
+    end;
+  except
+    // INI ±£´æÊ§°ÜÊ±²»Ó°ÏìÊ¹ÓÃ
+  end;
+end;
+
+procedure TMainForm.RefreshOpsList;
+var
+  I: Integer;
+begin
+  FListOps.Items.BeginUpdate;
+  try
+    FListOps.Items.Clear;
+    for I := 0 to High(FOps) do
+      FListOps.Items.Add(Format('%d. ÑÓÊ± %d ms  %s',
+        [I + 1, FOps[I].DelayMs, OpToDisplay(FOps[I])]));
+  finally
+    FListOps.Items.EndUpdate;
+  end;
+end;
+
+procedure TMainForm.AddOpsEvent(Kind: TOpKind; X, Y: Integer; Tick: DWORD);
+var
+  Delay: Integer;
+begin
+  if FOpsLastTick = 0 then
+    Delay := 0
+  else
+    Delay := Integer(Tick - FOpsLastTick);
+  if Delay < 0 then Delay := 0;
+  FOpsLastTick := Tick;
+  SetLength(FOps, Length(FOps) + 1);
+  FillChar(FOps[High(FOps)], SizeOf(TMouseOp), 0);
+  FOps[High(FOps)].Kind := Kind;
+  FOps[High(FOps)].X := X;
+  FOps[High(FOps)].Y := Y;
+  FOps[High(FOps)].DelayMs := Delay;
+  RefreshOpsList;
+  FListOps.ItemIndex := FListOps.Items.Count - 1;
+  Log(Format('ÒÑ¼ÇÂ¼²Ù×÷ #%d£º%s£¬¾àÉÏ´Î %d ms',
+    [Length(FOps), OpToDisplay(FOps[High(FOps)]), Delay]));
+end;
+
+procedure TMainForm.HandleOpsLeftDown(X, Y: Integer; Tick: DWORD);
+var
+  Idx: Integer;
+  DblTime: DWORD;
+  CX, CY: Integer;
+begin
+  FLeftDown := True;
+  Idx := High(FOps);
+  if FOpsPendingValid and (Idx >= 0) and (FOps[Idx].Kind = opLeft) then
+  begin
+    DblTime := DWORD(GetDoubleClickTime);
+    CX := GetSystemMetrics(SM_CXDOUBLECLK);
+    CY := GetSystemMetrics(SM_CYDOUBLECLK);
+    if (DWORD(Tick - FOpsPendingTick) <= DblTime) and
+       (Abs(X - FOps[Idx].X) <= CX div 2) and (Abs(Y - FOps[Idx].Y) <= CY div 2) then
+    begin
+      FOps[Idx].Kind := opDouble; // ºÏ²¢ÎªË«»÷£¬±£ÁôÊ×´Îµã»÷µÄÑÓÊ±
+      FOpsPendingValid := False;
+      FDownPendingIdx := -1;
+      FDragging := False;
+      RefreshOpsList;
+      Log(Format('²Ù×÷ #%d Ê¶±ğÎªË«»÷ (%d, %d)', [Idx + 1, FOps[Idx].X, FOps[Idx].Y]));
+      Exit;
+    end;
+  end;
+  AddOpsEvent(opLeft, X, Y, Tick);
+  FDownPendingIdx := High(FOps);
+  FDownTick := Tick;
+  FDownX := X;
+  FDownY := Y;
+  FDragging := False;
+  FOpsPendingValid := True;
+  FOpsPendingTick := Tick;
+end;
+
+procedure TMainForm.HandleOpsMove(X, Y: Integer);
+begin
+  if FLeftDown and (not FDragging) and (FDownPendingIdx >= 0) and
+     (FDownPendingIdx < Length(FOps)) then
+  begin
+    if (Abs(X - FDownX) > GetSystemMetrics(SM_CXDRAG)) or
+       (Abs(Y - FDownY) > GetSystemMetrics(SM_CYDRAG)) then
+      FDragging := True;
+  end;
+end;
+
+procedure TMainForm.HandleOpsLeftUp(X, Y: Integer; Tick: DWORD);
+var
+  Idx: Integer;
+begin
+  FLeftDown := False;
+  if (FDownPendingIdx >= 0) and (FDownPendingIdx < Length(FOps)) and
+     (FDragging or
+      (Abs(X - FDownX) > GetSystemMetrics(SM_CXDRAG)) or
+      (Abs(Y - FDownY) > GetSystemMetrics(SM_CYDRAG))) then
+  begin
+    Idx := FDownPendingIdx;
+    FOps[Idx].Kind := opDrag;
+    FOps[Idx].EndX := X;
+    FOps[Idx].EndY := Y;
+    FOps[Idx].DurationMs := Integer(Tick - FDownTick);
+    if FOps[Idx].DurationMs < 0 then FOps[Idx].DurationMs := 0;
+    FOpsPendingValid := False; // ÍÏ×§ºó²»Ó¦ÔÙ±»µ±³ÉË«»÷µÚÒ»»÷
+    if Idx = High(FOps) then
+    begin
+      FListOps.Items[Idx] := Format('%d. ÑÓÊ± %d ms  %s',
+        [Idx + 1, FOps[Idx].DelayMs, OpToDisplay(FOps[Idx])]);
+      Log(Format('²Ù×÷ #%d Ê¶±ğÎªÍÏ×§£º%s', [Idx + 1, OpToDisplay(FOps[Idx])]));
+    end
+    else
+      RefreshOpsList;
+  end;
+  FDragging := False;
+  FDownPendingIdx := -1;
+end;
+
+procedure TMainForm.HandleOpsRightDown(X, Y: Integer; Tick: DWORD);
+begin
+  FOpsPendingValid := False;
+  FDragging := False;
+  FDownPendingIdx := -1;
+  AddOpsEvent(opRight, X, Y, Tick);
+end;
+
+procedure TMainForm.HandleOpsKeyDown(VK: Integer; Tick: DWORD);
+begin
+  // µ¥¶ÀµÄĞŞÊÎ¼ü²»µ¥¶À¼ÇÂ¼£¬Æä×´Ì¬»áÌåÏÖÔÚ×éºÏ¼üµÄÑÚÂëÀï
+  case VK of
+    VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+    VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL:
+      Exit;
+  end;
+  AddKeyOp(VK, Tick);
+end;
+
+procedure TMainForm.AddKeyOp(VK: Integer; Tick: DWORD);
+var
+  Delay, Mods: Integer;
+  Op: TMouseOp;
+begin
+  if FOpsLastTick = 0 then
+    Delay := 0
+  else
+    Delay := Integer(Tick - FOpsLastTick);
+  if Delay < 0 then Delay := 0;
+  FOpsLastTick := Tick;
+  Mods := 0;
+  if (GetKeyState(VK_SHIFT) and $8000) <> 0 then Mods := Mods or MOD_SHIFT;
+  if (GetKeyState(VK_CONTROL) and $8000) <> 0 then Mods := Mods or MOD_CTRL;
+  if (GetKeyState(VK_MENU) and $8000) <> 0 then Mods := Mods or MOD_ALT;
+  if ((GetKeyState(VK_LWIN) and $8000) <> 0) or ((GetKeyState(VK_RWIN) and $8000) <> 0) then
+    Mods := Mods or MOD_WIN;
+  FillChar(Op, SizeOf(Op), 0);
+  Op.Kind := opKey;
+  Op.X := VK;
+  Op.Y := Mods;
+  Op.DelayMs := Delay;
+  SetLength(FOps, Length(FOps) + 1);
+  FOps[High(FOps)] := Op;
+  RefreshOpsList;
+  FListOps.ItemIndex := FListOps.Items.Count - 1;
+  Log(Format('ÒÑ¼ÇÂ¼²Ù×÷ #%d£º%s£¬¾àÉÏ´Î %d ms',
+    [Length(FOps), OpToDisplay(Op), Delay]));
+end;
+
+procedure TMainForm.StartOpsRecording;
+begin
+  if FRecording then StopRecording;
+  if GMouseHook = 0 then
+  begin
+    GMouseHook := SetWindowsHookEx(WH_MOUSE_LL, @MouseHookProc, HInstance, 0);
+    if GMouseHook = 0 then
+    begin
+      ShowMessage('Êó±ê¹³×Ó°²×°Ê§°Ü£¬ÎŞ·¨Â¼ÖÆ²Ù×÷');
+      Exit;
+    end;
+  end;
+  if GKeyHook = 0 then
+  begin
+    GKeyHook := SetWindowsHookEx(WH_KEYBOARD_LL, @KeyboardHookProc, HInstance, 0);
+    if GKeyHook = 0 then
+    begin
+      ShowMessage('¼üÅÌ¹³×Ó°²×°Ê§°Ü£¬ÎŞ·¨Â¼ÖÆ¼üÅÌÊäÈë');
+      // ¼üÅÌ¹³×ÓÊ§°ÜÈÔ¼ÌĞøÊó±êÂ¼ÖÆ
+    end;
+  end;
+  FillChar(GKeyDownState, SizeOf(GKeyDownState), 0);
+  FLeftDown := False;
+  FDownPendingIdx := -1;
+  FDragging := False;
+  if not FChkOpsAppend.Checked then
+    FOps := nil; // ²»×·¼ÓÊ±ÖØĞÂ¿ªÊ¼Â¼ÖÆ£»¹´Ñ¡¡°×·¼ÓÂ¼ÖÆ¡±ÔòÔÚÏÖÓĞ²½Öèºó¼ÌĞø×·¼Ó
+  FOpsLastTick := 0;
+  FOpsPendingValid := False;
+  FOpsPendingTick := 0;
+  RefreshOpsList;
+  FOpsRecording := True;
+  FBtnOpsRec.Caption := '¡ö Í£Ö¹Â¼ÖÆ²Ù×÷';
+  if FChkOpsAppend.Checked then
+    Log('×·¼ÓÂ¼ÖÆÖĞ£ºÔÚÔ­ÓĞĞòÁĞ±íºó¼ÌĞø¼ÇÂ¼²Ù×÷£»»Øµ½±¾´°¿Úµã¡°Í£Ö¹Â¼ÖÆ²Ù×÷¡±½áÊø')
+  else
+    Log('²Ù×÷Â¼ÖÆÖĞ£ºÔÚÆäËû´°¿Ú½øĞĞµ¥»÷/Ë«»÷/ÓÒ¼ü/ÍÏ×§/¼üÅÌÊäÈë£»»Øµ½±¾´°¿Úµã¡°Í£Ö¹Â¼ÖÆ²Ù×÷¡±½áÊø£¨±¾´°¿ÚÄÚ²Ù×÷²»¼ÇÂ¼£©');
+end;
+
+procedure TMainForm.StopOpsRecording;
+begin
+  FOpsRecording := False;
+  FOpsPendingValid := False; // Î´Íê³ÉµÄµ¥»÷±£³ÖÎªµ¥»÷
+  FLeftDown := False;
+  FDragging := False;
+  FDownPendingIdx := -1;
+  if GKeyHook <> 0 then
+  begin
+    UnhookWindowsHookEx(GKeyHook);
+    GKeyHook := 0;
+  end;
+  if (not FRecording) and (GMouseHook <> 0) then
+  begin
+    UnhookWindowsHookEx(GMouseHook);
+    GMouseHook := 0;
+  end;
+  FBtnOpsRec.Caption := '¡ñ Â¼ÖÆ²Ù×÷';
+  Log(Format('²Ù×÷Â¼ÖÆ½áÊø£¬¹²¼ÇÂ¼ %d ¸ö²Ù×÷', [Length(FOps)]));
+end;
+
+procedure TMainForm.BtnOpsRecClick(Sender: TObject);
+begin
+  if FOpsRecording then
+    StopOpsRecording
+  else
+    StartOpsRecording;
+end;
+
+procedure TMainForm.BtnOpsUndoClick(Sender: TObject);
+begin
+  if Length(FOps) > 0 then
+  begin
+    SetLength(FOps, Length(FOps) - 1);
+    FOpsPendingValid := False;
+    RefreshOpsList;
+    Log('ÒÑ³·Ïú×îºóÒ»¸ö²Ù×÷');
+  end;
+end;
+
+procedure TMainForm.BtnOpsClearClick(Sender: TObject);
+begin
+  SetLength(FOps, 0);
+  FOpsPendingValid := False;
+  FOpsLastTick := 0;
+  RefreshOpsList;
+  Log('ÒÑÇå¿Õ²Ù×÷ĞòÁĞ');
+end;
+
+procedure TMainForm.StartOps(const Ops: TMouseOpArray; ATaskIdx: Integer);
+begin
+  if Length(Ops) = 0 then Exit;
+  FActiveOps := Copy(Ops, 0, Length(Ops));
+  FActiveOpsTaskIdx := ATaskIdx;
+  FActiveOpsRunning := True;
+  if (ATaskIdx >= 0) and (ATaskIdx < FListView.Items.Count) then
+  begin
+    FListView.Items[ATaskIdx].ImageIndex := -1;
+    FListView.Items[ATaskIdx].SubItems[3] := Format('Ö´ĞĞÖĞ 1/%d', [Length(FActiveOps)]);
+  end;
+  DoOpClick(FActiveOps[0]);
+  if Length(FActiveOps) <= 1 then
+  begin
+    if (ATaskIdx >= 0) and (ATaskIdx < FListView.Items.Count) then
+      FListView.Items[ATaskIdx].SubItems[3] :=
+        Format('ÒÑµã»÷ %s (%d²½)', [FormatDateTime('hh:nn:ss', Now), Length(FActiveOps)]);
+    Log(Format('²Ù×÷ĞòÁĞÖ´ĞĞÍê³É£¬¹² %d ²½', [Length(FActiveOps)]));
+    FActiveOpsRunning := False;
+    FActiveOpsTaskIdx := -1;
+  end
+  else
+  begin
+    FActiveOpsIdx := 1;
+    FActiveOpsDue := Now + FActiveOps[1].DelayMs / MSecsPerDay;
+  end;
+end;
+
+procedure TMainForm.MouseAbsMove(X, Y: Integer);
+var
+  VX, VY, VW, VH: Integer;
+  NX, NY: Integer;
+begin
+  VX := GetSystemMetrics(SM_XVIRTUALSCREEN);
+  VY := GetSystemMetrics(SM_YVIRTUALSCREEN);
+  VW := GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  VH := GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  if VW < 2 then VW := 2;
+  if VH < 2 then VH := 2;
+  NX := ((X - VX) * 65535) div (VW - 1);
+  NY := ((Y - VY) * 65535) div (VH - 1);
+  mouse_event(MOUSEEVENTF_MOVE or MOUSEEVENTF_ABSOLUTE or MOUSEEVENTF_VIRTUALDESK,
+    NX, NY, 0, 0);
+end;
+
+procedure TMainForm.DoKeyClick(VK, Mods: Integer);
+var
+  Scan: DWORD;
+  Flags: DWORD;
+
+  function IsExtKey(AVK: Integer): Boolean;
+  begin
+    case AVK of
+      VK_PRIOR, VK_NEXT, VK_END, VK_HOME, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN,
+      VK_INSERT, VK_DELETE, VK_DIVIDE, VK_NUMLOCK, VK_RCONTROL, VK_RMENU,
+      VK_LWIN, VK_RWIN, VK_APPS, VK_SNAPSHOT:
+        Result := True;
+    else
+      Result := False;
+    end;
+  end;
+
+begin
+  Scan := MapVirtualKey(VK, 0);
+  Flags := 0;
+  if IsExtKey(VK) then Flags := KEYEVENTF_EXTENDEDKEY;
+  if (Mods and MOD_WIN) <> 0 then keybd_event(VK_LWIN, 0, 0, 0);
+  if (Mods and MOD_ALT) <> 0 then keybd_event(VK_MENU, 0, 0, 0);
+  if (Mods and MOD_CTRL) <> 0 then keybd_event(VK_CONTROL, 0, 0, 0);
+  if (Mods and MOD_SHIFT) <> 0 then keybd_event(VK_SHIFT, 0, 0, 0);
+  if (Mods and (MOD_CTRL or MOD_ALT or MOD_WIN)) <> 0 then Sleep(30);
+  keybd_event(VK, Scan, Flags, 0);
+  Sleep(30);
+  keybd_event(VK, Scan, Flags or KEYEVENTF_KEYUP, 0);
+  Sleep(30);
+  if (Mods and MOD_SHIFT) <> 0 then keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0);
+  if (Mods and MOD_CTRL) <> 0 then keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+  if (Mods and MOD_ALT) <> 0 then keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+  if (Mods and MOD_WIN) <> 0 then keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+end;
+
+procedure TMainForm.DoOpClick(const Op: TMouseOp);
+var
+  Old, Cur: TPoint;
+  Restore: Boolean;
+  Steps, I: Integer;
+begin
+  if Op.Kind = opKey then
+  begin
+    DoKeyClick(Op.X, Op.Y);
+    Sleep(150);
+    Exit;
+  end;
+  Restore := FChkRestore.Checked;
+  if Restore then GetCursorPos(Old);
+  SetCursorPos(Op.X, Op.Y);
+  Sleep(50);
+  GetCursorPos(Cur);
+  if (Cur.X <> Op.X) or (Cur.Y <> Op.Y) then
+  begin
+    SetCursorPos(Op.X, Op.Y);
+    Sleep(50);
+  end;
+  case Op.Kind of
+    opDouble:
+      begin
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        Sleep(30);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        Sleep(80);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        Sleep(30);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+      end;
+    opRight:
+      begin
+        mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+        Sleep(40);
+        mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
+      end;
+    opDrag:
+      begin
+        Steps := Op.DurationMs div 25;
+        if Steps < 4 then Steps := 4;
+        if Steps > 120 then Steps := 120;
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        for I := 1 to Steps do
+        begin
+          Sleep(Op.DurationMs div Steps);
+          MouseAbsMove(Op.X + (Op.EndX - Op.X) * I div Steps,
+            Op.Y + (Op.EndY - Op.Y) * I div Steps);
+        end;
+        MouseAbsMove(Op.EndX, Op.EndY);
+        SetCursorPos(Op.EndX, Op.EndY);
+        Sleep(20);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+      end;
+  else
+    begin
+      mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+      Sleep(40);
+      mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    end;
+  end;
+  Sleep(150);
+  if Restore then SetCursorPos(Old.X, Old.Y);
+end;
+
+procedure TMainForm.BtnOpsRunNowClick(Sender: TObject);
+begin
+  if Length(FOps) = 0 then
+  begin
+    ShowMessage('»¹Ã»ÓĞÂ¼ÖÆÈÎºÎ²Ù×÷£ºÇëÏÈµã¡°Â¼ÖÆ²Ù×÷¡±£¬»òÔÚÈÎÎñÁĞ±íÖĞµã»÷ÒÑ±£´æµÄ²Ù×÷ĞòÁĞÈÎÎñ');
+    Exit;
+  end;
+  Log(Format('Á¢¼´Ö´ĞĞ²Ù×÷ĞòÁĞ£º%d ²½', [Length(FOps)]));
+  StartOps(FOps, -1);
+end;
+
+procedure TMainForm.BtnOpsSaveTaskClick(Sender: TObject);
+var
+  T: TDateTime;
+  I: Integer;
+begin
+  if Length(FOps) = 0 then
+  begin
+    ShowMessage('»¹Ã»ÓĞÂ¼ÖÆÈÎºÎ²Ù×÷£¬ÎŞ·¨±£´æÈÎÎñ');
+    Exit;
+  end;
+  if not ParseTimeStr(FEdTime.Text, T) then
+  begin
+    ShowMessage('Ê±¼ä¸ñÊ½²»ÕıÈ·£¬ÇëÊäÈëÈç 09:30 »ò 09:30:15£¨24 Ğ¡Ê±ÖÆ£©');
+    FEdTime.SetFocus;
+    Exit;
+  end;
+  SetLength(FTasks, Length(FTasks) + 1);
+  for I := High(FTasks) downto 1 do
+    FTasks[I] := FTasks[I - 1];
+  FTasks[0].Time := T;
+  FTasks[0].Note := Trim(FEdNote.Text);
+  FTasks[0].LastFired := 0;
+  FTasks[0].IsSeq := False;
+  FTasks[0].IntervalMs := 0;
+  FTasks[0].Points := nil;
+  FTasks[0].IsOps := True;
+  FTasks[0].Ops := Copy(FOps, 0, Length(FOps));
+  FTasks[0].X := FOps[0].X;
+  FTasks[0].Y := FOps[0].Y;
+  SaveTasks;
+  RefreshList;
+  if not FArmed then SetArmed(True);
+  if FListView.Items.Count > 0 then
+    FListView.Items[0].Selected := True;
+  Log(Format('ÒÑ±£´æ²Ù×÷ĞòÁĞÈÎÎñ£º%s %d ²½ %s',
+    [FormatDateTime('hh:nn:ss', T), Length(FOps), Trim(FEdNote.Text)]));
+  FEdTime.SetFocus;
+end;
+
+procedure TMainForm.BtnOpsGenTimeClick(Sender: TObject);
+begin
+  FillTimeAuto;
+  Log('ÒÑÉú³ÉÊ±¼ä ' + FEdTime.Text);
+  FEdTime.SetFocus;
+end;
+
+procedure TMainForm.BtnAdvClick(Sender: TObject);
+begin
+  FAdvVisible := not FAdvVisible;
+  FBtnTest.Visible := FAdvVisible;
+  FBtnPick.Visible := FAdvVisible;
+  FChkRestore.Visible := FAdvVisible;
+  FPageControl.Visible := FAdvVisible;
+  if FAdvVisible then
+  begin
+    ClientHeight := 674;
+    FBtnAdv.Caption := 'ÊÕÆğ¸ß¼¶²Ù×÷ ¡ø';
+  end
+  else
+  begin
+    ClientHeight := 404;
+    FBtnAdv.Caption := '¸ß¼¶²Ù×÷ ¨‹';
+  end;
+end;
+
+procedure TMainForm.RefreshOpsCombo(SelectIdx: Integer = -1);
+var
+  I: Integer;
+begin
+  FSuppressOpsCombo := True;
+  try
+    FComboOps.Items.BeginUpdate;
+    try
+      FComboOps.Items.Clear;
+      for I := 0 to High(FOpsLib) do
+        FComboOps.Items.Add(Format('%s£¨%d²½£©', [FOpsLib[I].Name, Length(FOpsLib[I].Ops)]));
+    finally
+      FComboOps.Items.EndUpdate;
+    end;
+    if (SelectIdx >= 0) and (SelectIdx < FComboOps.Items.Count) then
+      FComboOps.ItemIndex := SelectIdx
+    else
+      FComboOps.ItemIndex := -1;
+  finally
+    FSuppressOpsCombo := False;
+  end;
+end;
+
+procedure TMainForm.ComboOpsChange(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  if FSuppressOpsCombo then Exit;
+  Idx := FComboOps.ItemIndex;
+  if (Idx < 0) or (Idx >= Length(FOpsLib)) then Exit;
+  FOps := Copy(FOpsLib[Idx].Ops, 0, Length(FOpsLib[Idx].Ops));
+  RefreshOpsList;
+  Log(Format('ÒÑÔØÈë¶¯×÷ÅäÖÃ¡°%s¡±£º%d ²½£¨¿É¡°Á¢¼´Ö´ĞĞ¡±¡¢ĞŞ¸Äºó¡°¸üĞÂ¶¯×÷¡±»ò¡°±£´æÎª¶¨Ê±ÈÎÎñ¡±£©',
+    [FOpsLib[Idx].Name, Length(FOps)]));
+end;
+
+procedure TMainForm.BtnOpsSaveLibClick(Sender: TObject);
+var
+  I, N, Tries: Integer;
+  Name: string;
+  Exists: Boolean;
+begin
+  if Length(FOps) = 0 then
+  begin
+    ShowMessage('»¹Ã»ÓĞ¿É±£´æµÄ²Ù×÷£ºÇëÏÈÂ¼ÖÆ²Ù×÷£¬»òÔÚ¡°ÒÑ´æ¶¯×÷¡±ÖĞÑ¡Ôñ');
+    Exit;
+  end;
+  N := Length(FOpsLib) + 1;
+  Tries := 0;
+  repeat
+    Name := Format('¶¯×÷%d', [N]);
+    Exists := False;
+    for I := 0 to High(FOpsLib) do
+      if FOpsLib[I].Name = Name then
+      begin
+        Exists := True;
+        Break;
+      end;
+    if Exists then Inc(N);
+    Inc(Tries);
+  until (not Exists) or (Tries > 10000);
+  SetLength(FOpsLib, Length(FOpsLib) + 1);
+  FOpsLib[High(FOpsLib)].Name := Name;
+  FOpsLib[High(FOpsLib)].Ops := Copy(FOps, 0, Length(FOps));
+  SaveOpsLib;
+  RefreshOpsCombo(High(FOpsLib));
+  Log(Format('ÒÑ±£´æ¶¯×÷ÅäÖÃ¡°%s¡±£º%d ²½', [Name, Length(FOps)]));
+end;
+
+procedure TMainForm.BtnOpsUpdateLibClick(Sender: TObject);
+var
+  Idx: Integer;
+begin
+  Idx := FComboOps.ItemIndex;
+  if (Idx < 0) or (Idx >= Length(FOpsLib)) then
+  begin
+    ShowMessage('ÇëÏÈÔÚ¡°ÒÑ´æ¶¯×÷¡±ÏÂÀ­¿òÖĞÑ¡ÖĞÒª¸üĞÂµÄÅäÖÃ');
+    Exit;
+  end;
+  if Length(FOps) = 0 then
+  begin
+    ShowMessage('µ±Ç°ÁĞ±íÃ»ÓĞ²Ù×÷²½Öè£¬ÎŞ·¨¸üĞÂ');
+    Exit;
+  end;
+  FOpsLib[Idx].Ops := Copy(FOps, 0, Length(FOps));
+  SaveOpsLib;
+  RefreshOpsCombo(Idx);
+  Log(Format('ÒÑ¸üĞÂ¶¯×÷ÅäÖÃ¡°%s¡±£º%d ²½', [FOpsLib[Idx].Name, Length(FOps)]));
+end;
+
+procedure TMainForm.BtnOpsDelLibClick(Sender: TObject);
+var
+  Idx, I: Integer;
+begin
+  Idx := FComboOps.ItemIndex;
+  if (Idx < 0) or (Idx >= Length(FOpsLib)) then
+  begin
+    ShowMessage('ÇëÏÈÔÚ¡°ÒÑ´æ¶¯×÷¡±ÏÂÀ­¿òÖĞÑ¡ÖĞÒªÉ¾³ıµÄÅäÖÃ');
+    Exit;
+  end;
+  for I := Idx to High(FOpsLib) - 1 do
+    FOpsLib[I] := FOpsLib[I + 1];
+  SetLength(FOpsLib, Length(FOpsLib) - 1);
+  SaveOpsLib;
+  RefreshOpsCombo(-1);
+  Log('ÒÑÉ¾³ı¶¯×÷ÅäÖÃ');
+end;
+
+procedure TMainForm.LoadOpsLib;
+var
+  Ini: TIniFile;
+  Cnt, I: Integer;
+  OpsArr: TMouseOpArray;
+begin
+  SetLength(FOpsLib, 0);
+  if not FileExists(IniFileName) then Exit;
+  Ini := TIniFile.Create(IniFileName);
+  try
+    Cnt := Ini.ReadInteger('General', 'OpsLibCount', 0);
+    for I := 0 to Cnt - 1 do
+    begin
+      StrToOps(Ini.ReadString('OpsLib' + IntToStr(I), 'OpsData', ''), OpsArr);
+      if Length(OpsArr) = 0 then Continue;
+      SetLength(FOpsLib, Length(FOpsLib) + 1);
+      FOpsLib[High(FOpsLib)].Name := Ini.ReadString('OpsLib' + IntToStr(I), 'Name', '¶¯×÷' + IntToStr(I + 1));
+      FOpsLib[High(FOpsLib)].Ops := OpsArr;
+    end;
+  finally
+    Ini.Free;
+  end;
+end;
+
+procedure TMainForm.SaveOpsLib;
+var
+  Ini: TIniFile;
+  Sections: TStringList;
+  I: Integer;
+begin
+  try
+    Ini := TIniFile.Create(IniFileName);
+    try
+      Sections := TStringList.Create;
+      try
+        Ini.ReadSections(Sections);
+        for I := 0 to Sections.Count - 1 do
+          if Copy(Sections[I], 1, 6) = 'OpsLib' then
+            Ini.EraseSection(Sections[I]);
+      finally
+        Sections.Free;
+      end;
+      Ini.WriteInteger('General', 'OpsLibCount', Length(FOpsLib));
+      for I := 0 to High(FOpsLib) do
+      begin
+        Ini.WriteString('OpsLib' + IntToStr(I), 'Name', FOpsLib[I].Name);
+        Ini.WriteString('OpsLib' + IntToStr(I), 'OpsData', OpsToStr(FOpsLib[I].Ops));
+      end;
+    finally
+      Ini.Free;
+    end;
+  except
+    // INI ±£´æÊ§°ÜÊ±²»Ó°ÏìÊ¹ÓÃ
+  end;
 end;
 
 procedure TMainForm.BtnAddClick(Sender: TObject);
@@ -481,22 +2206,22 @@ var
 begin
   if not ParseTimeStr(FEdTime.Text, T) then
   begin
-    ShowMessage('æ—¶é—´æ ¼å¼ä¸æ­£ç¡®ï¼Œè¯·è¾“å…¥å¦‚ 09:30 æˆ– 09:30:15ï¼ˆ24 å°æ—¶åˆ¶ï¼‰');
+    ShowMessage('Ê±¼ä¸ñÊ½²»ÕıÈ·£¬ÇëÊäÈëÈç 09:30 »ò 09:30:15£¨24 Ğ¡Ê±ÖÆ£©');
     FEdTime.SetFocus;
     Exit;
   end;
   if not TryStrToInt(Trim(FEdX.Text), X) or not TryStrToInt(Trim(FEdY.Text), Y) then
   begin
-    ShowMessage('X / Y åæ ‡å¿…é¡»æ˜¯æ•´æ•°ï¼Œå¯ç‚¹â€œæ‹¾å–åæ ‡â€æˆ–æŒ‰ F8 è®°å½•');
+    ShowMessage('X / Y ×ø±ê±ØĞëÊÇÕûÊı£¬¿Éµã¡°Ê°È¡×ø±ê¡±»ò°´ F8 ¼ÇÂ¼');
     FEdX.SetFocus;
     Exit;
   end;
   if (X < -32000) or (X > 32000) or (Y < -32000) or (Y > 32000) then
   begin
-    ShowMessage('X / Y åæ ‡è¶…å‡ºæœ‰æ•ˆèŒƒå›´');
+    ShowMessage('X / Y ×ø±ê³¬³öÓĞĞ§·¶Î§');
     Exit;
   end;
-  // æ–°ä»»åŠ¡æ”¾åœ¨åˆ—è¡¨æœ€ä¸Šæ–¹
+  // ĞÂÈÎÎñ·ÅÔÚÁĞ±í×îÉÏ·½
   SetLength(FTasks, Length(FTasks) + 1);
   for I := High(FTasks) downto 1 do
     FTasks[I] := FTasks[I - 1];
@@ -505,12 +2230,17 @@ begin
   FTasks[0].Y := Y;
   FTasks[0].Note := Trim(FEdNote.Text);
   FTasks[0].LastFired := 0;
+  FTasks[0].IsSeq := False;
+  FTasks[0].IntervalMs := 0;
+  FTasks[0].Points := nil;
+  FTasks[0].IsOps := False;
+  FTasks[0].Ops := nil;
   SaveTasks;
   RefreshList;
-  if not FArmed then SetArmed(True); // æ·»åŠ ä»»åŠ¡åè‡ªåŠ¨å¼€å§‹è°ƒåº¦
+  if not FArmed then SetArmed(True); // Ìí¼ÓÈÎÎñºó×Ô¶¯¿ªÊ¼µ÷¶È
   if FListView.Items.Count > 0 then
     FListView.Items[0].Selected := True;
-  Log(Format('å·²æ·»åŠ ä»»åŠ¡ï¼š%s ç‚¹å‡» (%d, %d) %s', [FormatDateTime('hh:nn:ss', T), X, Y, Trim(FEdNote.Text)]));
+  Log(Format('ÒÑÌí¼ÓÈÎÎñ£º%s µã»÷ (%d, %d) %s', [FormatDateTime('hh:nn:ss', T), X, Y, Trim(FEdNote.Text)]));
   FEdTime.SetFocus;
 end;
 
@@ -522,11 +2252,11 @@ begin
   Idx := FListView.ItemIndex;
   if Idx < 0 then
   begin
-    ShowMessage('è¯·å…ˆåœ¨åˆ—è¡¨ä¸­é€‰ä¸­è¦åˆ é™¤çš„ä»»åŠ¡');
+    ShowMessage('ÇëÏÈÔÚÁĞ±íÖĞÑ¡ÖĞÒªÉ¾³ıµÄÈÎÎñ');
     Exit;
   end;
   DeleteTask(Idx);
-  // é€‰ä¸­ä¸‹ä¸€æ¡è®°å½•ï¼ˆåˆ é™¤çš„æ˜¯æœ€åä¸€æ¡åˆ™é€‰ä¸­æ–°çš„æœ€åä¸€æ¡ï¼‰ï¼Œä¾¿äºè¿ç»­ç‚¹å‡»åˆ é™¤
+  // Ñ¡ÖĞÏÂÒ»Ìõ¼ÇÂ¼£¨É¾³ıµÄÊÇ×îºóÒ»ÌõÔòÑ¡ÖĞĞÂµÄ×îºóÒ»Ìõ£©£¬±ãÓÚÁ¬Ğøµã»÷É¾³ı
   if FListView.Items.Count > 0 then
   begin
     if Idx >= FListView.Items.Count then
@@ -538,7 +2268,7 @@ begin
     It.Focused := True;
     It.MakeVisible(False);
   end;
-  Log('å·²åˆ é™¤ä»»åŠ¡');
+  Log('ÒÑÉ¾³ıÈÎÎñ');
 end;
 
 procedure TMainForm.BtnTestClick(Sender: TObject);
@@ -547,12 +2277,12 @@ var
 begin
   if not TryStrToInt(Trim(FEdX.Text), X) or not TryStrToInt(Trim(FEdY.Text), Y) then
   begin
-    ShowMessage('X / Y åæ ‡å¿…é¡»æ˜¯æ•´æ•°');
+    ShowMessage('X / Y ×ø±ê±ØĞëÊÇÕûÊı');
     Exit;
   end;
-  Log(Format('æµ‹è¯•ç‚¹å‡» (%d, %d)...', [X, Y]));
+  Log(Format('²âÊÔµã»÷ (%d, %d)...', [X, Y]));
   DoClick(X, Y);
-  Log(Format('æµ‹è¯•ç‚¹å‡»å®Œæˆ (%d, %d)', [X, Y]));
+  Log(Format('²âÊÔµã»÷Íê³É (%d, %d)', [X, Y]));
 end;
 
 procedure TMainForm.ListItemClick(Sender: TObject);
@@ -566,22 +2296,44 @@ begin
     FEdX.Text := IntToStr(FTasks[Idx].X);
     FEdY.Text := IntToStr(FTasks[Idx].Y);
     FEdNote.Text := FTasks[Idx].Note;
+    if FTasks[Idx].IsSeq then
+    begin
+      FSeqPoints := Copy(FTasks[Idx].Points, 0, Length(FTasks[Idx].Points));
+      RefreshPointsList;
+      FEdInterval.Text := IntToStr(FTasks[Idx].IntervalMs);
+      FPageControl.ActivePage := FTabSeq;
+      Log(Format('ÒÑÔØÈëĞòÁĞµãÎ»£º%d ¸öµã£¬¼ä¸ô %d ms£¨¿ÉĞŞ¸Äºó¡°Á¢¼´Ö´ĞĞĞòÁĞ¡±»ò¡°±£´æÎª¶¨Ê±ÈÎÎñ¡±£©',
+        [Length(FSeqPoints), FTasks[Idx].IntervalMs]));
+    end
+    else if FTasks[Idx].IsOps then
+    begin
+      FOps := Copy(FTasks[Idx].Ops, 0, Length(FTasks[Idx].Ops));
+      RefreshOpsList;
+      FPageControl.ActivePage := FTabOps;
+      Log(Format('ÒÑÔØÈë²Ù×÷ĞòÁĞ£º%d ²½£¨¿É¡°Á¢¼´Ö´ĞĞ¡±»òĞŞ¸Äºó¡°±£´æÎª¶¨Ê±ÈÎÎñ¡±£©',
+        [Length(FOps)]));
+    end;
   end;
 end;
 
-procedure TMainForm.TimeLabelClick(Sender: TObject);
+procedure TMainForm.FillTimeAuto;
 var
   AddMin: Integer;
   Target: TDateTime;
 begin
-  // å½“å‰ç§’ <=30ï¼šå–ä¸‹ä¸€åˆ†é’Ÿ ; å½“å‰ç§’ >30ï¼šå–ä¸‹ä¸¤åˆ†é’Ÿï¼›ç§’ä½å‡ä¸º 00
+  // µ±Ç°Ãë <=30£ºÈ¡ÏÂÒ»·ÖÖÓ ; µ±Ç°Ãë >30£ºÈ¡ÏÂÁ½·ÖÖÓ£»ÃëÎ»¾ùÎª 00
   if SecondOf(Now) <= 30 then
     AddMin := 1
   else
     AddMin := 2;
   Target := IncMinute(Now, AddMin);
   FEdTime.Text := FormatDateTime('hh:nn', Target) + ':00';
-  Log('å·²å¡«å…¥æ—¶é—´ ' + FEdTime.Text);
+end;
+
+procedure TMainForm.TimeLabelClick(Sender: TObject);
+begin
+  FillTimeAuto;
+  Log('ÒÑÌîÈëÊ±¼ä ' + FEdTime.Text);
   FEdTime.SetFocus;
 end;
 
@@ -598,18 +2350,33 @@ begin
     begin
       It := FListView.Items.Add;
       It.Caption := FormatDateTime('hh:nn:ss', FTasks[I].Time);
-      It.SubItems.Add(IntToStr(FTasks[I].X));
-      It.SubItems.Add(IntToStr(FTasks[I].Y));
-      It.SubItems.Add(FTasks[I].Note);
-      if DateOf(FTasks[I].LastFired) = DateOf(Now) then
+      if FTasks[I].IsOps then
       begin
-        It.ImageIndex := -1;
-        StatusStr := 'ä»Šæ—¥å·²æ‰§è¡Œ';
+        It.SubItems.Add('²Ù×÷');
+        It.SubItems.Add(Format('%d²½', [Length(FTasks[I].Ops)]));
+        It.SubItems.Add(FTasks[I].Note);
+      end
+      else if FTasks[I].IsSeq then
+      begin
+        It.SubItems.Add('ĞòÁĞ');
+        It.SubItems.Add(Format('%dµã', [Length(FTasks[I].Points)]));
+        It.SubItems.Add(Format('%s [¼ä¸ô%dms]', [FTasks[I].Note, FTasks[I].IntervalMs]));
       end
       else
       begin
-        It.ImageIndex := 0; // æœªæ‰§è¡Œçš„è®°å½•å‰æ˜¾ç¤ºç»¿è‰²å°æ——
-        StatusStr := 'ç­‰å¾…';
+        It.SubItems.Add(IntToStr(FTasks[I].X));
+        It.SubItems.Add(IntToStr(FTasks[I].Y));
+        It.SubItems.Add(FTasks[I].Note);
+      end;
+      if DateOf(FTasks[I].LastFired) = DateOf(Now) then
+      begin
+        It.ImageIndex := -1;
+        StatusStr := '½ñÈÕÒÑÖ´ĞĞ';
+      end
+      else
+      begin
+        It.ImageIndex := 0; // Î´Ö´ĞĞµÄ¼ÇÂ¼Ç°ÏÔÊ¾ÂÌÉ«Ğ¡Æì
+        StatusStr := 'µÈ´ı';
       end;
       It.SubItems.Add(StatusStr);
     end;
@@ -650,7 +2417,7 @@ begin
   mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
   Sleep(40);
   mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-  Sleep(150); // ç­‰ç›®æ ‡ç¨‹åºå¤„ç†å®Œç‚¹å‡»å†æ¢å¤é¼ æ ‡ä½ç½®
+  Sleep(150); // µÈÄ¿±ê³ÌĞò´¦ÀíÍêµã»÷ÔÙ»Ö¸´Êó±êÎ»ÖÃ
   if Restore then
     SetCursorPos(Old.X, Old.Y);
 end;
@@ -662,6 +2429,7 @@ var
   NowTime: TDateTime;
   I: Integer;
   AnyFired: Boolean;
+  P: TPoint;
 begin
   UpdateClock;
 
@@ -669,6 +2437,68 @@ begin
   begin
     CancelPick;
     CapturePos;
+  end;
+
+  if FAppendWaiting and (Now >= FAppendDue) then
+  begin
+    FAppendWaiting := False;
+    FBtnAppend.Caption := '×·¼Ó×ø±ê (F7)';
+    AddSeqPointAtCursor;
+  end;
+
+  // ÕıÔÚÖ´ĞĞµÄÁ¬Ğøµã»÷ĞòÁĞ£ºµ½¼ä¸ôÊ±¼ä¾Íµã»÷ÏÂÒ»¸öµã£¨ÎŞÂÛ¶¨Ê±/ÊÖ¶¯Á¢¼´Ö´ĞĞ£©
+  if FActiveSeqRunning and (Now >= FActiveSeqDue) then
+  begin
+    if FActiveSeqIdx < Length(FActiveSeq) then
+    begin
+      P := FActiveSeq[FActiveSeqIdx];
+      DoClick(P.X, P.Y);
+      Inc(FActiveSeqIdx);
+      if FActiveSeqIdx >= Length(FActiveSeq) then
+      begin
+        if (FActiveSeqTaskIdx >= 0) and (FActiveSeqTaskIdx < FListView.Items.Count) then
+          FListView.Items[FActiveSeqTaskIdx].SubItems[3] :=
+            Format('ÒÑµã»÷ %s (%dµã)', [FormatDateTime('hh:nn:ss', Now), Length(FActiveSeq)]);
+        Log(Format('ĞòÁĞÖ´ĞĞÍê³É£¬¹² %d ¸öµã', [Length(FActiveSeq)]));
+        FActiveSeqRunning := False;
+        FActiveSeqTaskIdx := -1;
+        SaveTasks;
+      end
+      else
+        FActiveSeqDue := Now + FActiveSeqInterval / MSecsPerDay;
+    end
+    else
+    begin
+      FActiveSeqRunning := False;
+      FActiveSeqTaskIdx := -1;
+    end;
+  end;
+
+  // ÕıÔÚÖ´ĞĞµÄ¶¯×÷ĞòÁĞ£¨µ¥»÷/Ë«»÷/ÓÒ¼ü + ¼ÇÂ¼µÄÊ±¼ä²î£©
+  if FActiveOpsRunning and (Now >= FActiveOpsDue) then
+  begin
+    if FActiveOpsIdx < Length(FActiveOps) then
+    begin
+      DoOpClick(FActiveOps[FActiveOpsIdx]);
+      Inc(FActiveOpsIdx);
+      if FActiveOpsIdx >= Length(FActiveOps) then
+      begin
+        if (FActiveOpsTaskIdx >= 0) and (FActiveOpsTaskIdx < FListView.Items.Count) then
+          FListView.Items[FActiveOpsTaskIdx].SubItems[3] :=
+            Format('ÒÑµã»÷ %s (%d²½)', [FormatDateTime('hh:nn:ss', Now), Length(FActiveOps)]);
+        Log(Format('²Ù×÷ĞòÁĞÖ´ĞĞÍê³É£¬¹² %d ²½', [Length(FActiveOps)]));
+        FActiveOpsRunning := False;
+        FActiveOpsTaskIdx := -1;
+        SaveTasks;
+      end
+      else
+        FActiveOpsDue := FActiveOpsDue + FActiveOps[FActiveOpsIdx].DelayMs / MSecsPerDay;
+    end
+    else
+    begin
+      FActiveOpsRunning := False;
+      FActiveOpsTaskIdx := -1;
+    end;
   end;
 
   if not FArmed then Exit;
@@ -685,18 +2515,35 @@ begin
     begin
       FTasks[I].LastFired := Today;
       AnyFired := True;
-      DoClick(FTasks[I].X, FTasks[I].Y);
-      if I < FListView.Items.Count then
+      if FTasks[I].IsOps and (Length(FTasks[I].Ops) > 0) then
       begin
-        FListView.Items[I].ImageIndex := -1; // å·²æ‰§è¡Œï¼Œå»æ‰ç»¿è‰²å°æ——
-        FListView.Items[I].SubItems[3] := 'å·²ç‚¹å‡» ' + FormatDateTime('hh:nn:ss', NowTime);
+        Log(Format('¿ªÊ¼Ö´ĞĞ²Ù×÷ĞòÁĞÈÎÎñ£º%s ¹² %d ²½ %s',
+          [FormatDateTime('hh:nn:ss', FTasks[I].Time), Length(FTasks[I].Ops), FTasks[I].Note]));
+        StartOps(FTasks[I].Ops, I);
+      end
+      else if FTasks[I].IsSeq and (Length(FTasks[I].Points) > 0) then
+      begin
+        // ĞòÁĞÈÎÎñ£º´ÓµÚÒ»¸öµã¿ªÊ¼°´¼ä¸ôÒÀ´Îµã»÷
+        Log(Format('¿ªÊ¼Ö´ĞĞĞòÁĞÈÎÎñ£º%s ¹² %d ¸öµã£¬¼ä¸ô %d ms %s',
+          [FormatDateTime('hh:nn:ss', FTasks[I].Time), Length(FTasks[I].Points),
+           FTasks[I].IntervalMs, FTasks[I].Note]));
+        StartSequence(FTasks[I].Points, FTasks[I].IntervalMs, I);
+      end
+      else
+      begin
+        DoClick(FTasks[I].X, FTasks[I].Y);
+        if I < FListView.Items.Count then
+        begin
+          FListView.Items[I].ImageIndex := -1; // ÒÑÖ´ĞĞ£¬È¥µôºìÉ«Ğ¡ÖÓ
+          FListView.Items[I].SubItems[3] := 'ÒÑµã»÷ ' + FormatDateTime('hh:nn:ss', NowTime);
+        end;
+        Log(Format('ÒÑÖ´ĞĞÈÎÎñ£º%s µã»÷ (%d, %d) %s',
+          [FormatDateTime('hh:nn:ss', FTasks[I].Time), FTasks[I].X, FTasks[I].Y, FTasks[I].Note]));
       end;
-      Log(Format('å·²æ‰§è¡Œä»»åŠ¡ï¼š%s ç‚¹å‡» (%d, %d) %s',
-        [FormatDateTime('hh:nn:ss', FTasks[I].Time), FTasks[I].X, FTasks[I].Y, FTasks[I].Note]));
     end;
   end;
   if AnyFired then
-    SaveTasks; // ç«‹å³è½ç›˜ï¼Œæ„å¤–é€€å‡ºåé‡æ–°æ‰“å¼€ä»èƒ½çŸ¥é“ä»Šæ—¥å·²æ‰§è¡Œ
+    SaveTasks; // Á¢¼´ÂäÅÌ£¬ÒâÍâÍË³öºóÖØĞÂ´ò¿ªÈÔÄÜÖªµÀ½ñÈÕÒÑÖ´ĞĞ
 end;
 
 procedure TMainForm.HotKeyMsg(var Msg: TMessage);
@@ -706,6 +2553,10 @@ begin
     CancelPick;
     CapturePos;
   end
+  else if Msg.WParam = HOTKEY_ADD then
+    BtnAddClick(nil)
+  else if Msg.WParam = HOTKEY_APPEND then
+    AddSeqPointAtCursor
   else if Msg.WParam = HOTKEY_TOGGLE then
     SetArmed(not FArmed);
 end;
@@ -735,7 +2586,7 @@ end;
 
 procedure TMainForm.ShowReqMsg(var Msg: TMessage);
 begin
-  // å¦ä¸€ä¸ªå®ä¾‹å¯åŠ¨æ—¶é€šçŸ¥æˆ‘ä»¬å”¤é†’çª—å£
+  // ÁíÒ»¸öÊµÀıÆô¶¯Ê±Í¨ÖªÎÒÃÇ»½ĞÑ´°¿Ú
   RestoreFromTray;
 end;
 
@@ -761,7 +2612,7 @@ begin
   FNID.hIcon := LoadIcon(HInstance, 'MAINICON');
   if FNID.hIcon = 0 then
     FNID.hIcon := LoadIcon(0, IDI_APPLICATION);
-  StrPLCopy(FNID.szTip, 'TimeClick - å®šæ—¶ç‚¹å‡»å·¥å…·', High(FNID.szTip));
+  StrPLCopy(FNID.szTip, 'TimeClick - ¶¨Ê±µã»÷¹¤¾ß', High(FNID.szTip));
   FTrayAdded := Shell_NotifyIcon(NIM_ADD, @FNID);
 end;
 
@@ -786,10 +2637,13 @@ end;
 procedure TMainForm.LoadTasks;
 var
   Ini: TIniFile;
-  Cnt, I, X, Y: Integer;
+  Cnt, I, X, Y, Interval: Integer;
   T: TDateTime;
   TS, S: string;
   LF: TDate;
+  IsSeq, IsOps: Boolean;
+  Pts: TPointArray;
+  OpsArr: TMouseOpArray;
 begin
   SetLength(FTasks, 0);
   FChkRestore.Checked := True;
@@ -804,15 +2658,48 @@ begin
       X := Ini.ReadInteger('Task' + IntToStr(I), 'X', 0);
       Y := Ini.ReadInteger('Task' + IntToStr(I), 'Y', 0);
       S := Ini.ReadString('Task' + IntToStr(I), 'Note', '');
+      IsSeq := Ini.ReadInteger('Task' + IntToStr(I), 'Seq', 0) <> 0;
+      IsOps := Ini.ReadInteger('Task' + IntToStr(I), 'Ops', 0) <> 0;
+      Interval := Ini.ReadInteger('Task' + IntToStr(I), 'Interval', 500);
+      StrToPoints(Ini.ReadString('Task' + IntToStr(I), 'Points', ''), Pts);
+      StrToOps(Ini.ReadString('Task' + IntToStr(I), 'OpsData', ''), OpsArr);
       if ParseTimeStr(TS, T) then
       begin
         SetLength(FTasks, Length(FTasks) + 1);
         FTasks[High(FTasks)].Time := T;
-        FTasks[High(FTasks)].X := X;
-        FTasks[High(FTasks)].Y := Y;
         FTasks[High(FTasks)].Note := S;
         IsoToDate(Ini.ReadString('Task' + IntToStr(I), 'LastFired', ''), LF);
         FTasks[High(FTasks)].LastFired := LF;
+        if IsOps and (Length(OpsArr) > 0) then
+        begin
+          FTasks[High(FTasks)].IsSeq := False;
+          FTasks[High(FTasks)].IntervalMs := 0;
+          FTasks[High(FTasks)].Points := nil;
+          FTasks[High(FTasks)].IsOps := True;
+          FTasks[High(FTasks)].Ops := OpsArr;
+          FTasks[High(FTasks)].X := OpsArr[0].X;
+          FTasks[High(FTasks)].Y := OpsArr[0].Y;
+        end
+        else if IsSeq and (Length(Pts) > 0) then
+        begin
+          FTasks[High(FTasks)].IsSeq := True;
+          FTasks[High(FTasks)].IntervalMs := Interval;
+          FTasks[High(FTasks)].Points := Pts;
+          FTasks[High(FTasks)].X := Pts[0].X;
+          FTasks[High(FTasks)].Y := Pts[0].Y;
+          FTasks[High(FTasks)].IsOps := False;
+          FTasks[High(FTasks)].Ops := nil;
+        end
+        else
+        begin
+          FTasks[High(FTasks)].IsSeq := False;
+          FTasks[High(FTasks)].IntervalMs := 0;
+          FTasks[High(FTasks)].Points := nil;
+          FTasks[High(FTasks)].IsOps := False;
+          FTasks[High(FTasks)].Ops := nil;
+          FTasks[High(FTasks)].X := X;
+          FTasks[High(FTasks)].Y := Y;
+        end;
       end;
     end;
   finally
@@ -847,12 +2734,23 @@ begin
         Ini.WriteInteger('Task' + IntToStr(I), 'Y', FTasks[I].Y);
         Ini.WriteString('Task' + IntToStr(I), 'Note', FTasks[I].Note);
         Ini.WriteString('Task' + IntToStr(I), 'LastFired', DateToIso(FTasks[I].LastFired));
+        if FTasks[I].IsSeq then
+        begin
+          Ini.WriteInteger('Task' + IntToStr(I), 'Seq', 1);
+          Ini.WriteInteger('Task' + IntToStr(I), 'Interval', FTasks[I].IntervalMs);
+          Ini.WriteString('Task' + IntToStr(I), 'Points', PointsToStr(FTasks[I].Points));
+        end;
+        if FTasks[I].IsOps then
+        begin
+          Ini.WriteInteger('Task' + IntToStr(I), 'Ops', 1);
+          Ini.WriteString('Task' + IntToStr(I), 'OpsData', OpsToStr(FTasks[I].Ops));
+        end;
       end;
     finally
       Ini.Free;
     end;
   except
-    // INI ä¿å­˜å¤±è´¥æ—¶ä¸å½±å“ä½¿ç”¨
+    // INI ±£´æÊ§°ÜÊ±²»Ó°ÏìÊ¹ÓÃ
   end;
 end;
 
